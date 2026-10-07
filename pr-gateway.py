@@ -1816,7 +1816,9 @@ def _gh_event_to_signals(event: str, payload: dict) -> list[str]:
             else:
                 signals.append("CLOSED")
         elif action == "review_requested":
-            signals.append("REVIEW_REQUESTED")
+            requested = payload.get("requested_reviewer") or {}
+            if requested.get("login") == "gnodet-bot":
+                signals.append("REVIEW_REQUESTED")
         elif action in ("labeled", "unlabeled"):
             signals.append("LABELED")
         elif action in ("converted_to_draft",):
