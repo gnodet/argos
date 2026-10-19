@@ -200,6 +200,11 @@ _pr_state:  dict[str, dict] = {}
 #      (latest-wins per signal type; PUSHED supersedes CI_GREEN, etc.).
 #      When the agent finishes (or times out after _AGENT_TIMEOUT_S), the pending
 #      map is flushed and the next batch dispatched.
+#   3. Global concurrency cap (MAX_CONCURRENT_AGENTS): limits the total number of
+#      agents running simultaneously across all listeners. When the cap is reached,
+#      newly ready listeners stay in "pending" state until a running agent finishes
+#      and a slot opens. The slot-release logic iterates all queued listeners and
+#      dispatches the first one that has pending signals and is not already running.
 #
 # Signal cancellation on merge into pending:
 #   PUSHED   supersedes CI_GREEN and CI_FAILED  (new commit invalidates CI state)
@@ -207,13 +212,17 @@ _pr_state:  dict[str, dict] = {}
 #   CI_FAILED supersedes CI_GREEN               (latest CI result wins)
 #   All other signal types are kept independently.
 
-_COALESCE_WINDOW_S = int(os.environ.get("PR_GATEWAY_COALESCE_WINDOW", "15"))
-_AGENT_TIMEOUT_S   = int(os.environ.get("PR_GATEWAY_AGENT_TIMEOUT", "600"))
+_COALESCE_WINDOW_S     = int(os.environ.get("PR_GATEWAY_COALESCE_WINDOW", "15"))
+_AGENT_TIMEOUT_S       = int(os.environ.get("PR_GATEWAY_AGENT_TIMEOUT", "600"))
+_MAX_CONCURRENT_AGENTS = int(os.environ.get("PR_GATEWAY_MAX_CONCURRENT_AGENTS", "2"))
 
 # Lock protecting runtime-mutable settings (_COALESCE_WINDOW_S, _AGENT_TIMEOUT_S, POLL_INTERVAL)
 _settings_lock = threading.Lock()
 
 _pending_lock = threading.Lock()
+
+# Global agent concurrency counter (protected by _pending_lock)
+_running_agents: int = 0
 
 # key: lkey  →  {"timer":      Timer|None,          # active coalesce timer
 #                 "coalesce":   dict[signal→float],  # signals accumulating in window
@@ -253,22 +262,65 @@ def _merge_signal(target: dict, signal: str) -> None:
 
 
 def _dispatch_pending(lkey: str, listener: dict) -> None:
-    """Fire accumulated pending signals for a listener (must be called with _pending_lock held)."""
+    """Fire accumulated pending signals for a listener (must be called with _pending_lock held).
+
+    Respects the global _MAX_CONCURRENT_AGENTS cap: if the cap is reached, the
+    signals stay in pending and will be dispatched when a running agent finishes
+    and calls _release_agent_slot().
+    """
+    global _running_agents
     q = _listener_queues.get(lkey)
     if not q or not q["pending"]:
         return
+    if _running_agents >= _MAX_CONCURRENT_AGENTS:
+        log.debug("Global agent cap reached (%d/%d) — %s queued",
+                  _running_agents, _MAX_CONCURRENT_AGENTS, lkey)
+        for sig in q["pending"]:
+            _record("skipped", listener["repo"], listener["pr"], sig,
+                    route=listener["route"], result="busy",
+                    detail=f"global cap {_running_agents}/{_MAX_CONCURRENT_AGENTS}, signal queued")
+        return
     signals_to_send = list(q["pending"].keys())
     q["pending"].clear()
-    q["running"]          = True
-    q["run_started"]      = time.time()
-    q["agent_status"]     = "running"
-    q["agent_started_at"] = time.time()
-    q["agent_signal"]     = signals_to_send[0] if signals_to_send else None
+    q["running"]           = True
+    q["run_started"]       = time.time()
+    q["agent_status"]      = "running"
+    q["agent_started_at"]  = time.time()
+    q["agent_signal"]      = signals_to_send[0] if signals_to_send else None
     q["agent_finished_at"] = None
+    _running_agents += 1
+    log.info("Agent slot acquired (%d/%d): %s", _running_agents, _MAX_CONCURRENT_AGENTS, lkey)
     threading.Thread(
         target=_run_and_drain, args=(lkey, listener, signals_to_send),
         daemon=True, name=f"dispatch-{lkey}",
     ).start()
+
+
+def _release_agent_slot(finished_lkey: str) -> None:
+    """Decrement the global counter and dispatch the next queued listener (if any).
+
+    Must be called with _pending_lock held.
+    """
+    global _running_agents
+    _running_agents = max(0, _running_agents - 1)
+    log.info("Agent slot released (%d/%d): %s", _running_agents, _MAX_CONCURRENT_AGENTS, finished_lkey)
+
+    # Find the next listener with pending signals that is not already running.
+    # Iterate in insertion order (dict preserves it since Python 3.7) so
+    # listeners that have been waiting longest get priority.
+    for candidate_lkey, q in _listener_queues.items():
+        if candidate_lkey == finished_lkey:
+            continue
+        if q.get("running") or not q.get("pending"):
+            continue
+        # Reconstruct the listener dict from the registry (it may have changed)
+        with _registry_lock:
+            candidate = _listeners.get(candidate_lkey)
+        if candidate is None:
+            continue
+        log.info("Unblocking queued listener: %s", candidate_lkey)
+        _dispatch_pending(candidate_lkey, candidate)
+        break  # only unblock one slot at a time
 
 
 def _run_and_drain(lkey: str, listener: dict, signals: list[str]) -> None:
@@ -289,6 +341,7 @@ def _run_and_drain(lkey: str, listener: dict, signals: list[str]) -> None:
         q["run_started"]       = None
         q["agent_status"]      = "done" if dispatch_ok else "error"
         q["agent_finished_at"] = time.time()
+        _release_agent_slot(lkey)
         if q["pending"]:
             _dispatch_pending(lkey, listener)
 
@@ -835,6 +888,7 @@ def _dispatch_signals(prkey: str, signals: list[str]) -> None:
                             log.warning("Agent timeout for %s — unlocking listener", k)
                             q2["running"]     = False
                             q2["run_started"] = None
+                            _release_agent_slot(k)
 
                     # Merge coalesced signals into pending (with cancellation rules)
                     for sig in q2["coalesce"]:
@@ -1064,23 +1118,27 @@ def _html_response(handler: BaseHTTPRequestHandler, code: int, html: str) -> Non
 
 def _get_settings() -> dict:
     """Return current runtime settings."""
+    with _pending_lock:
+        running = _running_agents
     with _settings_lock:
         return {
-            "coalesce_window": _COALESCE_WINDOW_S,
-            "agent_timeout": _AGENT_TIMEOUT_S,
-            "poll_interval": POLL_INTERVAL,
-            "api_bind": API_BIND,
-            "api_port": API_PORT,
-            "gh_bind": GH_BIND,
-            "gh_port": GH_PORT,
-            "auth_enabled": _BASIC_AUTH is not None,
+            "coalesce_window":       _COALESCE_WINDOW_S,
+            "agent_timeout":         _AGENT_TIMEOUT_S,
+            "max_concurrent_agents": _MAX_CONCURRENT_AGENTS,
+            "running_agents":        running,
+            "poll_interval":         POLL_INTERVAL,
+            "api_bind":              API_BIND,
+            "api_port":              API_PORT,
+            "gh_bind":               GH_BIND,
+            "gh_port":               GH_PORT,
+            "auth_enabled":          _BASIC_AUTH is not None,
         }
 
 
 def _update_settings(body: dict) -> tuple[bool, dict | str]:
     """Update runtime-mutable settings.  Returns (ok, settings_dict | error_string)."""
-    global _COALESCE_WINDOW_S, _AGENT_TIMEOUT_S, POLL_INTERVAL
-    writable = {"coalesce_window", "agent_timeout", "poll_interval"}
+    global _COALESCE_WINDOW_S, _AGENT_TIMEOUT_S, POLL_INTERVAL, _MAX_CONCURRENT_AGENTS
+    writable = {"coalesce_window", "agent_timeout", "poll_interval", "max_concurrent_agents"}
     unknown = set(body.keys()) - writable
     if unknown:
         return False, f"Unknown/read-only settings: {sorted(unknown)}"
@@ -1097,6 +1155,7 @@ def _update_settings(body: dict) -> tuple[bool, dict | str]:
     cw = body.get("coalesce_window")
     at = body.get("agent_timeout")
     pi = body.get("poll_interval")
+    mc = body.get("max_concurrent_agents")
 
     if cw is not None and cw < 1:
         return False, "coalesce_window must be >= 1"
@@ -1104,6 +1163,8 @@ def _update_settings(body: dict) -> tuple[bool, dict | str]:
         return False, "agent_timeout must be >= 30"
     if pi is not None and pi < 10:
         return False, "poll_interval must be >= 10"
+    if mc is not None and mc < 1:
+        return False, "max_concurrent_agents must be >= 1"
 
     with _settings_lock:
         if cw is not None:
@@ -1112,6 +1173,8 @@ def _update_settings(body: dict) -> tuple[bool, dict | str]:
             _AGENT_TIMEOUT_S = at
         if pi is not None:
             POLL_INTERVAL = pi
+        if mc is not None:
+            _MAX_CONCURRENT_AGENTS = mc
 
     log.info("Settings updated: %s", body)
     return True, _get_settings()
@@ -1292,8 +1355,9 @@ def _render_dashboard() -> str:
 <header>
   <h1>⚡ PR Gateway</h1>
   <div class="stats">
-    <div class="stat"><div class="val" id="s-listeners">{len(listeners_snapshot)}</div><div class="lbl">Listeners</div></div>
-    <div class="stat"><div class="val" id="s-prs">{n_prs}</div><div class="lbl">PRs polled</div></div>
+  <div class="stat"><div class="val" id="s-listeners">{len(listeners_snapshot)}</div><div class="lbl">Listeners</div></div>
+  <div class="stat"><div class="val" id="s-prs">{n_prs}</div><div class="lbl">PRs polled</div></div>
+  <div class="stat"><div class="val" id="s-agents">—</div><div class="lbl">Agents running</div></div>
   </div>
 </header>
 <div class="tabs">
@@ -1371,6 +1435,10 @@ def _render_dashboard() -> str:
         <div style="display:flex;align-items:center;gap:1rem">
           <label style="width:180px;font-size:.85rem;color:#94a3b8">Agent Timeout (s)</label>
           <input id="set-timeout" type="number" min="30" style="width:100px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;padding:4px 8px;font-size:.85rem">
+        </div>
+        <div style="display:flex;align-items:center;gap:1rem">
+          <label style="width:180px;font-size:.85rem;color:#94a3b8">Max Concurrent Agents</label>
+          <input id="set-max-agents" type="number" min="1" style="width:100px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;padding:4px 8px;font-size:.85rem">
         </div>
         <div style="display:flex;align-items:center;gap:1rem">
           <label style="width:180px;font-size:.85rem;color:#94a3b8">Poll Interval (s)</label>
@@ -1528,16 +1596,20 @@ function loadSettings() {{
   fetch('/settings').then(r => r.json()).then(s => {{
     document.getElementById('set-coalesce').value = s.coalesce_window;
     document.getElementById('set-timeout').value = s.agent_timeout;
+    document.getElementById('set-max-agents').value = s.max_concurrent_agents;
     document.getElementById('set-poll').value = s.poll_interval;
     document.getElementById('ro-api').textContent = s.api_bind + ':' + s.api_port;
     document.getElementById('ro-gh').textContent = s.gh_bind + ':' + s.gh_port;
     document.getElementById('ro-auth').textContent = s.auth_enabled ? 'Yes' : 'No';
+    var agEl = document.getElementById('s-agents');
+    if (agEl && s.running_agents !== undefined) agEl.textContent = s.running_agents + '/' + s.max_concurrent_agents;
   }}).catch(e => toast('Failed to load settings: ' + e, false));
 }}
 function saveSettings() {{
   var body = {{
     coalesce_window: parseInt(document.getElementById('set-coalesce').value),
     agent_timeout: parseInt(document.getElementById('set-timeout').value),
+    max_concurrent_agents: parseInt(document.getElementById('set-max-agents').value),
     poll_interval: parseInt(document.getElementById('set-poll').value)
   }};
   fetch('/settings', {{
@@ -1644,8 +1716,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             with _registry_lock:
                 n_listeners = len(_listeners)
                 n_prs       = len(_pr_state)
+            with _pending_lock:
+                running = _running_agents
             _json_response(self, 200, {
                 "status": "ok", "listeners": n_listeners, "prs": n_prs,
+                "running_agents": running, "max_concurrent_agents": _MAX_CONCURRENT_AGENTS,
             })
             return
 
