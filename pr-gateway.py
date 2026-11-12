@@ -499,6 +499,7 @@ def add_watch(entry: dict) -> tuple[bool, str]:
         "branch":   entry.get("branch", ""),
         "worktree": entry.get("worktree", ""),
         "deliver":  entry.get("deliver", "origin"),
+        "meta":     entry.get("meta", {}),
         "added_at": now,
         # per-listener state
         "_last_signal": None,
@@ -724,6 +725,7 @@ def notify_target(listener: dict, signal: str) -> bool:
         "branch":         listener.get("branch", ""),
         "worktree":       listener.get("worktree", ""),
         "deliver_chat_id": deliver_chat_id,
+        "meta":           listener.get("meta", {}),
     }
     body = json.dumps(payload).encode()
     sig  = _hmac_signature(WEBHOOK_SECRET, body)
@@ -2073,7 +2075,14 @@ def _extract_pr_number(event: str, payload: dict) -> Optional[int]:
     elif event in ("check_run", "check_suite"):
         prs = payload.get(event, {}).get("pull_requests", [])
         if prs:
-            return prs[0].get("number")
+            # GitHub may include closed/merged PRs in pull_requests[] (e.g. CI re-runs on old
+            # branches). Filter to only PRs we are actively tracking in _pr_state to avoid
+            # spurious "ghost signal" dispatches for non-existent or closed PRs.
+            repo_from_payload = (payload.get("repository") or {}).get("full_name", "")
+            known = _known_pr_numbers(repo_from_payload)
+            tracked = [p.get("number") for p in prs if p.get("number") in known]
+            if tracked:
+                return tracked[0]
         # Fallback: SHA-based lookup in _pr_state
         head_sha = payload.get(event, {}).get("head_sha")
         if head_sha:
@@ -2083,7 +2092,12 @@ def _extract_pr_number(event: str, payload: dict) -> Optional[int]:
         # Try pull_requests list first
         wf_prs = payload.get("workflow_run", {}).get("pull_requests", [])
         if wf_prs:
-            return wf_prs[0].get("number")
+            # Same ghost-PR filter as check_run above
+            repo_from_payload = (payload.get("repository") or {}).get("full_name", "")
+            known = _known_pr_numbers(repo_from_payload)
+            tracked = [p.get("number") for p in wf_prs if p.get("number") in known]
+            if tracked:
+                return tracked[0]
         # Fallback: SHA-based lookup
         head_sha = payload.get("workflow_run", {}).get("head_sha")
         if head_sha:
@@ -2101,6 +2115,17 @@ def _extract_pr_number(event: str, payload: dict) -> Optional[int]:
         if "pull_request" in issue:
             return issue.get("number")
     return None
+
+
+def _known_pr_numbers(repo: str) -> set:
+    """Return the set of PR numbers currently tracked in _pr_state for *repo*."""
+    prefix = f"{repo}#"
+    with _registry_lock:
+        return {
+            state["pr"]
+            for key, state in _pr_state.items()
+            if key.startswith(prefix)
+        }
 
 
 def _find_pr_by_sha(sha: str) -> Optional[int]:
