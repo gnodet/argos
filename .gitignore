@@ -13,3 +13,12 @@ __pycache__/
 *.pyc
 *.pyo
 .venv/
+
+# OSS Cockpit runtime
+.oss-cockpit-state.json
+oss-cockpit.pid
+oss-cockpit.log
+
+# JIRA Dashboard runtime
+jira-dashboard.pid
+jira-dashboard.log

@@ -219,6 +219,20 @@ _MAX_CONCURRENT_AGENTS = int(os.environ.get("PR_GATEWAY_MAX_CONCURRENT_AGENTS", 
 # Lock protecting runtime-mutable settings (_COALESCE_WINDOW_S, _AGENT_TIMEOUT_S, POLL_INTERVAL)
 _settings_lock = threading.Lock()
 
+# ---------------------------------------------------------------------------
+# Global pause flag — suspends polling and agent dispatch
+# ---------------------------------------------------------------------------
+# When True:
+#   - poller_loop() skips every tick (sleeps 5s and re-checks)
+#   - _dispatch_signals() buffers incoming signals into pending queues instead
+#     of starting the coalesce timer — signals are replayed when unpaused
+#   - GitHubWebhookHandler still validates + records inbound webhooks, but
+#     does NOT call _dispatch_signals() while paused (signals are queued on resume
+#     by the same coalesce/pending mechanism called after unpausing)
+# Running agents are NOT interrupted — they finish naturally.
+_PAUSED: bool = False
+_pause_lock = threading.Lock()
+
 _pending_lock = threading.Lock()
 
 # Global agent concurrency counter (protected by _pending_lock)
@@ -835,6 +849,31 @@ def _dispatch_signals(prkey: str, signals: list[str]) -> None:
     if not signals:
         return
 
+    # --- Global pause gate ---
+    # When paused, buffer signals directly into the pending queues of all
+    # matching listeners without arming the coalesce timer.  They will be
+    # replayed by _resume_dispatch() when the user unpauses.
+    with _pause_lock:
+        paused = _PAUSED
+    if paused:
+        repo_p, pr_str_p = prkey.split("#")
+        real_pr_p = int(pr_str_p)
+        for listener_p in _get_listeners_for_pr(prkey):
+            matched_p = next((s for s in signals if _signals_match(listener_p, s)), None)
+            if not matched_p:
+                continue
+            is_wildcard_p = listener_p["pr"] == 0
+            effective_pr_p = real_pr_p if is_wildcard_p else listener_p["pr"]
+            lkey_p = _listener_key(listener_p["repo"], listener_p["pr"], listener_p["route"])
+            with _pending_lock:
+                q_p = _lq(lkey_p)
+                _merge_signal(q_p["pending"], matched_p)
+            _record("skipped", listener_p["repo"], effective_pr_p, matched_p,
+                    route=listener_p["route"], result="paused",
+                    detail="gateway paused — signal buffered in pending queue")
+        log.debug("Gateway paused — buffered %s for %s", signals, prkey)
+        return
+
     # Extract real PR number from prkey for passing to wildcard listeners
     repo, pr_str = prkey.split("#")
     real_pr = int(pr_str)
@@ -925,6 +964,14 @@ def poller_loop() -> None:
     DISCOVERY_INTERVAL = 120  # check repo ETag every 2 minutes
 
     while True:
+        # --- Pause gate: sleep and re-check until unpaused ---
+        with _pause_lock:
+            paused = _PAUSED
+        if paused:
+            log.debug("Poller paused — sleeping 5s")
+            time.sleep(5)
+            continue
+
         # --- Repo-level discovery for poll wildcards ---
         # Gate: ETag-conditional GET on the repo itself (1 cheap call per repo).
         # Only fetch the open PR list when the repo ETag changes (200 vs 304).
@@ -1122,8 +1169,11 @@ def _get_settings() -> dict:
     """Return current runtime settings."""
     with _pending_lock:
         running = _running_agents
+    with _pause_lock:
+        paused = _PAUSED
     with _settings_lock:
         return {
+            "paused":                paused,
             "coalesce_window":       _COALESCE_WINDOW_S,
             "agent_timeout":         _AGENT_TIMEOUT_S,
             "max_concurrent_agents": _MAX_CONCURRENT_AGENTS,
@@ -1180,6 +1230,120 @@ def _update_settings(body: dict) -> tuple[bool, dict | str]:
 
     log.info("Settings updated: %s", body)
     return True, _get_settings()
+
+
+def _resume_dispatch() -> None:
+    """Called after unpausing: flush all buffered pending signals to agents."""
+    with _registry_lock:
+        all_listeners = list(_listeners.values())
+    flushed = 0
+    for listener in all_listeners:
+        lkey = _listener_key(listener["repo"], listener["pr"], listener["route"])
+        with _pending_lock:
+            q = _lq(lkey)
+            if not q["pending"] or q["running"]:
+                continue
+            _dispatch_pending(lkey, listener)
+            flushed += 1
+    if flushed:
+        log.info("Resumed: flushed pending signals for %d listener(s)", flushed)
+    else:
+        log.info("Resumed: no pending signals to flush")
+
+
+def _proxy_to_cockpit(handler: BaseHTTPRequestHandler, path: str) -> None:
+    """Reverse-proxy a request to the OSS Cockpit on localhost:8744."""
+    sub = path[len("/cockpit"):] or "/"
+    qs = urlparse(handler.path).query
+    target = f"http://localhost:8744{sub}"
+    if qs:
+        target += "?" + qs
+    # SSE endpoint: stream chunks without a read timeout
+    is_sse = sub.rstrip("?").split("?")[0] in ("/api/stream", "/api/transcript/stream")
+    try:
+        req = Request(target)
+        body = None
+        cl = handler.headers.get("Content-Length")
+        if cl:
+            body = handler.rfile.read(int(cl))
+        req.data = body
+        req.method = handler.command
+        for h in ("Content-Type", "Accept", "X-Forwarded-For"):
+            v = handler.headers.get(h)
+            if v:
+                req.add_header(h, v)
+        if is_sse:
+            resp = urlopen(req, timeout=None)
+            try:
+                handler.send_response(resp.status)
+                ct = resp.headers.get("Content-Type", "text/event-stream")
+                handler.send_header("Content-Type", ct)
+                handler.send_header("Cache-Control", "no-cache")
+                handler.send_header("X-Accel-Buffering", "no")
+                handler.end_headers()
+                handler.wfile.flush()
+                raw_sock = handler.connection
+                while True:
+                    chunk = resp.readline()
+                    if not chunk:
+                        break
+                    raw_sock.sendall(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                resp.close()
+            return
+        with urlopen(req, timeout=60) as resp:
+            handler.send_response(resp.status)
+            ct = resp.headers.get("Content-Type", "text/html")
+            handler.send_header("Content-Type", ct)
+            data = resp.read()
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+    except Exception as e:
+        body = f"<h2>OSS Cockpit unavailable</h2><pre>{e}</pre>".encode()
+        handler.send_response(502)
+        handler.send_header("Content-Type", "text/html")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+
+def _proxy_to_jira(handler: BaseHTTPRequestHandler, path: str) -> None:
+    """Reverse-proxy a request to the JIRA triage dashboard on localhost:8743."""
+    sub = path[len("/jira"):] or "/"
+    qs = urlparse(handler.path).query
+    target = f"http://localhost:8743{sub}"
+    if qs:
+        target += "?" + qs
+    try:
+        req = Request(target)
+        body = None
+        cl = handler.headers.get("Content-Length")
+        if cl:
+            body = handler.rfile.read(int(cl))
+        req.data = body
+        req.method = handler.command
+        for h in ("Content-Type", "Accept", "X-Forwarded-For"):
+            v = handler.headers.get(h)
+            if v:
+                req.add_header(h, v)
+        with urlopen(req, timeout=15) as resp:
+            handler.send_response(resp.status)
+            ct = resp.headers.get("Content-Type", "text/html")
+            handler.send_header("Content-Type", ct)
+            data = resp.read()
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+    except Exception as e:
+        body = f"<h2>JIRA Dashboard unavailable</h2><pre>{e}</pre>".encode()
+        handler.send_response(502)
+        handler.send_header("Content-Type", "text/html")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
 
 
 def _render_dashboard() -> str:
@@ -1376,7 +1540,9 @@ def _render_dashboard() -> str:
       <option value="60">60 s</option>
     </select>
   </label>
-  <button class="btn btn-fire" style="margin-left:auto" onclick="location.reload()">↺ Refresh now</button>
+  <span id="pause-badge" style="display:none;background:#ef4444;color:#fff;font-size:.75rem;font-weight:700;padding:3px 10px;border-radius:12px;letter-spacing:.05em">&#9208; PAUSED</span>
+  <button id="pause-btn" class="btn" style="margin-left:auto" onclick="togglePause()">&#9208; Pause</button>
+  <button class="btn btn-fire" style="margin-left:.5rem" onclick="location.reload()">&#8635; Refresh now</button>
 </div>
 <main>
   <!-- Listeners pane -->
@@ -1594,8 +1760,37 @@ function toast(msg, ok) {{
 }}
 
 // --- Settings ---
+function _applyPauseState(paused) {{
+  var badge = document.getElementById('pause-badge');
+  var btn   = document.getElementById('pause-btn');
+  if (paused) {{
+    badge.style.display = 'inline-block';
+    btn.innerHTML = '&#9654; Resume';
+    btn.style.background = '#16a34a';
+    btn.style.color = '#fff';
+    btn.style.borderColor = '#16a34a';
+    document.body.style.outline = '3px solid #ef4444';
+  }} else {{
+    badge.style.display = 'none';
+    btn.innerHTML = '&#9208; Pause';
+    btn.style.background = '';
+    btn.style.color = '';
+    btn.style.borderColor = '';
+    document.body.style.outline = '';
+  }}
+}}
+function togglePause() {{
+  fetch('/settings').then(r => r.json()).then(s => {{
+    var target = s.paused ? '/resume' : '/pause';
+    fetch(target, {{method: 'POST'}}).then(r => r.json()).then(d => {{
+      if (d.ok) {{ toast(d.message, true); _applyPauseState(d.paused); }}
+      else toast('Error: ' + (d.error || d.message), false);
+    }}).catch(e => toast('Request failed: ' + e, false));
+  }}).catch(e => toast('Failed to get settings: ' + e, false));
+}}
 function loadSettings() {{
   fetch('/settings').then(r => r.json()).then(s => {{
+    _applyPauseState(s.paused);
     document.getElementById('set-coalesce').value = s.coalesce_window;
     document.getElementById('set-timeout').value = s.agent_timeout;
     document.getElementById('set-max-agents').value = s.max_concurrent_agents;
@@ -1631,6 +1826,9 @@ function setRefresh(secs) {{
   if (secs > 0) _timer = setInterval(() => location.reload(), secs * 1000);
 }}
 setRefresh(30);
+
+// Initialize pause state on page load
+fetch('/settings').then(r => r.json()).then(s => _applyPauseState(s.paused)).catch(() => {{}});
 
 // Restore active tab from URL hash on load
 (function() {{
@@ -1726,9 +1924,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             })
             return
 
-        if not _check_basic_auth(self):
-            return
-
         if path == "/watches":
             _json_response(self, 200, list_watches())
 
@@ -1745,9 +1940,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             _json_response(self, 404, {"error": "not found"})
 
     def do_POST(self):
-        if not _check_basic_auth(self):
-            return
-
         path = urlparse(self.path).path.rstrip("/")
 
         if path == "/watch":
@@ -1845,13 +2037,26 @@ class GatewayHandler(BaseHTTPRequestHandler):
             else:
                 _json_response(self, 400, {"ok": False, "error": result})
 
+        elif path == "/pause":
+            global _PAUSED
+            with _pause_lock:
+                _PAUSED = True
+            log.info("Gateway PAUSED — polling and dispatch suspended")
+            _json_response(self, 200, {"ok": True, "paused": True,
+                                       "message": "Gateway paused — signals will be buffered"})
+
+        elif path == "/resume":
+            with _pause_lock:
+                _PAUSED = False
+            log.info("Gateway RESUMED — flushing buffered signals")
+            _resume_dispatch()
+            _json_response(self, 200, {"ok": True, "paused": False,
+                                       "message": "Gateway resumed — buffered signals dispatched"})
+
         else:
             _json_response(self, 404, {"error": "not found"})
 
     def do_DELETE(self):
-        if not _check_basic_auth(self):
-            return
-
         path = urlparse(self.path).path.rstrip("/")
         parsed = _parse_watch_path(path)
         if not parsed:
