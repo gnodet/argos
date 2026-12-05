@@ -1,0 +1,535 @@
+"""GitHub API (REST + GraphQL), PR data fetching/cache, and project management."""
+
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .config import SCRIPTS_DIR
+from .db import _db_lock, _get_db, _sse_publish, log
+
+# ---------------------------------------------------------------------------
+# Projects configuration
+# ---------------------------------------------------------------------------
+
+_PROJECTS_FILE = SCRIPTS_DIR / "forgebot-projects.json"
+
+_DEFAULT_PROJECTS = [
+    {"name": "maven",  "repos": ["apache/maven", "apache/maven-mvnd", "apache/maven-resolver", "apache/maven-shade-plugin", "apache/maven-compiler-plugin", "apache/maven-surefire"]},
+    {"name": "camel",  "repos": ["apache/camel", "apache/camel-spring-boot", "apache/camel-quarkus"]},
+    {"name": "jline",  "repos": ["jline/jline3"]},
+    {"name": "sshd",   "repos": ["apache/mina-sshd"]},
+]
+
+_projects_lock = threading.Lock()
+_projects: list[dict] = []
+
+
+def _load_projects() -> None:
+    global _projects
+    if _PROJECTS_FILE.exists():
+        try:
+            with open(_PROJECTS_FILE) as f:
+                _projects = json.load(f)
+            log.info("Loaded %d projects", len(_projects))
+        except Exception as e:
+            log.warning("Failed to load projects: %s — using defaults", e)
+            _projects = list(_DEFAULT_PROJECTS)
+    else:
+        _projects = list(_DEFAULT_PROJECTS)
+
+
+def _save_projects() -> None:
+    try:
+        tmp = _PROJECTS_FILE.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(_projects, f, indent=2)
+        tmp.replace(_PROJECTS_FILE)
+    except Exception as e:
+        log.error("Failed to save projects: %s", e)
+
+
+# ---------------------------------------------------------------------------
+# GitHub API (stdlib — no requests dependency)
+# ---------------------------------------------------------------------------
+
+GH_TOKEN_FILE = Path(os.environ.get("GH_TOKEN_FILE", "~/.secrets/gh-token")).expanduser()
+
+
+def _gh_token() -> str:
+    if GH_TOKEN_FILE.exists():
+        return GH_TOKEN_FILE.read_text().strip()
+    t = os.environ.get("GH_TOKEN", "")
+    if t:
+        return t
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token"], capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _gh_graphql(query: str, variables: dict = None) -> dict:
+    body = json.dumps({"query": query, "variables": variables or {}}).encode()
+    req = Request(
+        "https://api.github.com/graphql",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {_gh_token()}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode())
+    if "errors" in data:
+        log.warning("GraphQL errors: %s", data["errors"])
+    return data.get("data", {})
+
+
+def _gh_rest(path: str) -> Optional[dict]:
+    url = f"https://api.github.com/{path.lstrip('/')}"
+    req = Request(url, headers={
+        "Authorization": f"token {_gh_token()}",
+        "Accept": "application/vnd.github+json",
+    })
+    try:
+        with urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode())
+    except Exception as e:
+        log.warning("GitHub REST %s: %s", path, e)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# PR data fetching + cache
+# ---------------------------------------------------------------------------
+
+_PR_QUERY = """
+query($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id number title url body createdAt updatedAt isDraft mergeable
+        author { login avatarUrl }
+        labels(first: 20) { nodes { name color } }
+        headRefName headRefOid baseRefName
+        headRepository { owner { login } name nameWithOwner }
+        additions deletions changedFiles
+        commits(last: 1) {
+          nodes { commit { statusCheckRollup { state contexts(first: 30) {
+            nodes {
+              ... on CheckRun { name conclusion status detailsUrl }
+              ... on StatusContext { context state targetUrl }
+            }
+          } } } }
+        }
+        reviews(last: 10) {
+          nodes { author { login } state submittedAt body commit { oid } }
+        }
+        reviewThreads(first: 100) {
+          nodes { isResolved isOutdated
+            comments(first: 50) { nodes { body author { login } createdAt path line diffHunk } }
+          }
+        }
+        comments(last: 5) {
+          nodes { author { login } body createdAt }
+        }
+      }
+    }
+  }
+}
+"""
+
+_SINGLE_PR_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id number title url body createdAt updatedAt isDraft mergeable state
+      author { login avatarUrl }
+      labels(first: 20) { nodes { name color } }
+      headRefName headRefOid baseRefName
+      headRepository { owner { login } name nameWithOwner }
+      additions deletions changedFiles
+      commits(last: 1) {
+        nodes { commit { statusCheckRollup { state contexts(first: 30) {
+          nodes {
+            ... on CheckRun { name conclusion status detailsUrl }
+            ... on StatusContext { context state targetUrl }
+          }
+        } } } }
+      }
+      reviews(last: 10) {
+        nodes { author { login } state submittedAt body }
+      }
+      reviewThreads(first: 100) {
+        nodes { isResolved isOutdated
+          comments(first: 50) { nodes { body author { login } createdAt path line diffHunk } }
+        }
+      }
+      comments(last: 5) {
+        nodes { author { login } body createdAt }
+      }
+    }
+  }
+}
+"""
+
+_pr_cache: dict[str, dict] = {}  # repo → {"data": [...], "ts": float, "etag": str|None}
+_pr_cache_lock = threading.Lock()
+_PR_CACHE_FILE = SCRIPTS_DIR / "forgebot-pr-cache.json"
+
+
+def _save_pr_cache() -> None:
+    try:
+        with _pr_cache_lock:
+            snapshot = {repo: {"data": c["data"], "etag": c.get("etag"), "ts": c["ts"]}
+                        for repo, c in _pr_cache.items()}
+        tmp = _PR_CACHE_FILE.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(snapshot, f, separators=(",", ":"))
+        tmp.replace(_PR_CACHE_FILE)
+    except Exception as e:
+        log.warning("Failed to save PR cache: %s", e)
+
+
+def _load_pr_cache() -> None:
+    global _pr_cache
+    if not _PR_CACHE_FILE.exists():
+        return
+    try:
+        with open(_PR_CACHE_FILE) as f:
+            data = json.load(f)
+        with _pr_cache_lock:
+            _pr_cache = data
+        total = sum(len(c.get("data", [])) for c in data.values())
+        log.info("Loaded PR cache: %d repos, %d PRs", len(data), total)
+    except Exception as e:
+        log.warning("Failed to load PR cache: %s", e)
+
+
+def fetch_prs(repo: str, force: bool = False) -> list[dict]:
+    """Return cached PR data. Never fetches from GitHub — the pr_cache_poller does that."""
+    if force:
+        threading.Thread(target=_fetch_prs_full, args=(repo,), daemon=True).start()
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+    return cached["data"] if cached else []
+
+
+def _fetch_prs_bg(repo: str) -> None:
+    """Background PR fetch — ETag check first, full GraphQL only if changed."""
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+    old_etag = cached.get("etag") if cached else None
+
+    from .poller import _gw_gh_get
+    status, _, new_etag = _gw_gh_get(
+        f"repos/{repo}/pulls?state=open&per_page=1", etag=old_etag
+    )
+    if status == 304:
+        with _pr_cache_lock:
+            if repo in _pr_cache:
+                _pr_cache[repo]["ts"] = time.time()
+        return
+
+    _fetch_prs_full(repo, new_etag)
+
+
+def _transform_pr_node(pr: dict) -> dict:
+    """Transform a raw GraphQL PR node into the format used by the cache."""
+    commits = pr.get("commits", {}).get("nodes", [])
+    ci_state = "none"
+    checks = []
+    if commits:
+        rollup = (commits[0].get("commit") or {}).get("statusCheckRollup")
+        if rollup:
+            ci_state = {
+                "SUCCESS": "success", "FAILURE": "failure", "ERROR": "failure",
+                "PENDING": "pending", "EXPECTED": "pending",
+            }.get((rollup.get("state") or "").upper(), "none")
+            for ctx in (rollup.get("contexts") or {}).get("nodes", []):
+                if "name" in ctx:
+                    checks.append({
+                        "name": ctx["name"],
+                        "status": ctx.get("conclusion") or ctx.get("status") or "pending",
+                        "url": ctx.get("detailsUrl", ""),
+                    })
+                elif "context" in ctx:
+                    checks.append({
+                        "name": ctx["context"],
+                        "status": ctx.get("state", "pending"),
+                        "url": ctx.get("targetUrl", ""),
+                    })
+
+    threads = pr.get("reviewThreads", {}).get("nodes", [])
+    unresolved = []
+    review_threads = []
+    n_resolved = 0
+    n_outdated = 0
+    for t in threads:
+        comments_nodes = t.get("comments", {}).get("nodes") or []
+        first_comment = comments_nodes[0] if comments_nodes else {}
+        is_resolved = t["isResolved"]
+        is_outdated = t.get("isOutdated", False)
+        if is_resolved:
+            n_resolved += 1
+        if is_outdated:
+            n_outdated += 1
+        if not is_resolved and not is_outdated:
+            unresolved.append({
+                "body": first_comment.get("body") or "",
+                "author": (first_comment.get("author") or {}).get("login", ""),
+                "path": first_comment.get("path", ""),
+                "line": first_comment.get("line"),
+            })
+        thread_comments = []
+        for c in comments_nodes:
+            thread_comments.append({
+                "author": (c.get("author") or {}).get("login", ""),
+                "body": c.get("body") or "",
+                "created_at": c.get("createdAt", ""),
+            })
+        if thread_comments:
+            review_threads.append({
+                "path": first_comment.get("path", ""),
+                "line": first_comment.get("line"),
+                "diff_hunk": first_comment.get("diffHunk", ""),
+                "is_resolved": is_resolved,
+                "is_outdated": is_outdated,
+                "comments": thread_comments,
+            })
+
+    reviews = []
+    for r in (pr.get("reviews") or {}).get("nodes", []):
+        reviews.append({
+            "author": (r.get("author") or {}).get("login", ""),
+            "state": r.get("state", ""),
+            "submitted_at": r.get("submittedAt", ""),
+            "body": r.get("body") or "",
+            "commit_sha": (r.get("commit") or {}).get("oid", ""),
+        })
+
+    last_comments = []
+    for c in (pr.get("comments") or {}).get("nodes", []):
+        last_comments.append({
+            "author": (c.get("author") or {}).get("login", ""),
+            "body": c.get("body") or "",
+            "created_at": c.get("createdAt", ""),
+        })
+
+    author = pr.get("author") or {}
+    return {
+        "node_id": pr.get("id", ""),
+        "number": pr["number"],
+        "title": pr["title"],
+        "url": pr["url"],
+        "state": pr.get("state", "OPEN"),
+        "author": author.get("login", "ghost"),
+        "avatar": author.get("avatarUrl", ""),
+        "head_ref": pr.get("headRefName", ""),
+        "head_sha": pr.get("headRefOid", "")[:8],
+        "head_repo": (pr.get("headRepository") or {}).get("nameWithOwner", ""),
+        "base_ref": pr.get("baseRefName", ""),
+        "created_at": pr.get("createdAt", ""),
+        "updated_at": pr.get("updatedAt", ""),
+        "draft": pr.get("isDraft", False),
+        "mergeable": pr.get("mergeable", "UNKNOWN"),
+        "additions": pr.get("additions", 0),
+        "deletions": pr.get("deletions", 0),
+        "changed_files": pr.get("changedFiles", 0),
+        "body": pr.get("body") or "",
+        "labels": [{"name": l["name"], "color": l.get("color", "333")} for l in (pr.get("labels") or {}).get("nodes", [])],
+        "ci": ci_state,
+        "checks": checks,
+        "reviews": reviews,
+        "total_threads": len(threads),
+        "resolved_threads": n_resolved,
+        "outdated_threads": n_outdated,
+        "unresolved_threads": unresolved,
+        "review_threads": review_threads,
+        "last_comments": last_comments,
+    }
+
+
+def _fetch_prs_full(repo: str, etag: str = None) -> list[dict]:
+    try:
+        owner, name = repo.split("/", 1)
+        all_nodes: list[dict] = []
+        cursor = None
+        while True:
+            variables: dict = {"owner": owner, "name": name}
+            if cursor:
+                variables["cursor"] = cursor
+            data = _gh_graphql(_PR_QUERY, variables)
+            if not data.get("repository"):
+                log.warning("No data for %s (rate limited or error) — keeping stale cache", repo)
+                with _pr_cache_lock:
+                    cached = _pr_cache.get(repo)
+                return cached["data"] if cached else []
+            pr_data = data["repository"]["pullRequests"]
+            all_nodes.extend(pr_data.get("nodes", []))
+            page_info = pr_data.get("pageInfo", {})
+            if page_info.get("hasNextPage") and page_info.get("endCursor"):
+                cursor = page_info["endCursor"]
+            else:
+                break
+    except Exception as e:
+        log.error("Failed to fetch PRs for %s: %s", repo, e)
+        return []
+
+    result = [_transform_pr_node(pr) for pr in all_nodes]
+
+    with _pr_cache_lock:
+        _pr_cache[repo] = {"data": result, "ts": time.time(), "etag": etag}
+    _save_pr_cache()
+    log.info("Fetched %d PRs for %s", len(result), repo)
+    _sse_publish("__all__", "notification", {
+        "type": "prs_updated", "repo": repo,
+    })
+    return result
+
+
+def _refresh_single_pr(repo: str, pr_num: int) -> None:
+    """Fetch a single PR from GitHub and update it in the cache."""
+    try:
+        owner, name = repo.split("/", 1)
+        data = _gh_graphql(_SINGLE_PR_QUERY, {"owner": owner, "name": name, "number": pr_num})
+        pr_node = (data.get("repository") or {}).get("pullRequest")
+        if not pr_node:
+            log.warning("Single PR refresh: %s#%d not found", repo, pr_num)
+            return
+    except Exception as e:
+        log.error("Failed to refresh %s#%d: %s", repo, pr_num, e)
+        return
+
+    pr_data = _transform_pr_node(pr_node)
+    is_closed = pr_node.get("state", "").upper() in ("CLOSED", "MERGED")
+
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+        if cached:
+            prs = cached["data"]
+            found = False
+            for i, p in enumerate(prs):
+                if p["number"] == pr_num:
+                    if is_closed:
+                        prs.pop(i)
+                        log.info("Removed closed PR %s#%d from cache", repo, pr_num)
+                    else:
+                        prs[i] = pr_data
+                        log.info("Updated PR %s#%d in cache", repo, pr_num)
+                    found = True
+                    break
+            if not found and not is_closed:
+                prs.append(pr_data)
+                log.info("Added new PR %s#%d to cache", repo, pr_num)
+        else:
+            if not is_closed:
+                _pr_cache[repo] = {"data": [pr_data], "ts": time.time(), "etag": None}
+                log.info("Created cache for %s with PR #%d", repo, pr_num)
+    _save_pr_cache()
+
+
+def _get_pr_from_cache(repo: str, pr_num: int) -> dict | None:
+    """Look up a single PR from the cache."""
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+    if not cached:
+        return None
+    for pr in cached["data"]:
+        if pr["number"] == pr_num:
+            return pr
+    return None
+
+
+def _get_pr_data(repo: str, pr_num: int) -> dict | None:
+    """Look up a PR from cache, falling back to a live GitHub fetch."""
+    pr = _get_pr_from_cache(repo, pr_num)
+    if pr:
+        return pr
+    try:
+        owner, name = repo.split("/", 1)
+        data = _gh_graphql(_SINGLE_PR_QUERY, {"owner": owner, "name": name, "number": pr_num})
+        pr_node = (data.get("repository") or {}).get("pullRequest")
+        if pr_node:
+            return _transform_pr_node(pr_node)
+    except Exception as e:
+        log.warning("Failed to fetch PR data for %s#%d: %s", repo, pr_num, e)
+    return None
+
+
+def _update_pr_field(repo: str, pr_num: int, field: str, value) -> None:
+    """Update a single field in the cached PR data."""
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+        if cached:
+            for pr in cached["data"]:
+                if pr["number"] == pr_num:
+                    pr[field] = value
+                    break
+
+
+def get_all_projects_data() -> list[dict]:
+    """Return all projects with their PRs and linked session info.
+    Non-blocking: returns cached data only, never fetches from GitHub."""
+    with _projects_lock:
+        projects = list(_projects)
+
+    active_sessions = {}
+    with _db_lock:
+        conn = _get_db()
+        rows = conn.execute(
+            "SELECT id, repo, pr, type, status, cost_usd, started_at FROM sessions WHERE status IN ('running','pending')"
+        ).fetchall()
+        conn.close()
+    for r in rows:
+        key = f"{r['repo']}#{r['pr']}"
+        active_sessions[key] = dict(r)
+
+    pending_jobs: dict[str, dict] = {}
+    with _db_lock:
+        conn = _get_db()
+        job_rows = conn.execute(
+            "SELECT id, type, repo, pr, signal, status, session_id, created_at FROM jobs WHERE status IN ('queued','running') AND pr > 0"
+        ).fetchall()
+        conn.close()
+    for r in job_rows:
+        key = f"{r['repo']}#{r['pr']}"
+        pending_jobs.setdefault(key, []).append(dict(r))
+
+    result = []
+    for proj in projects:
+        proj_prs = []
+        loading = 0
+        for repo in proj.get("repos", []):
+            with _pr_cache_lock:
+                cached = _pr_cache.get(repo)
+            if cached:
+                for pr in cached["data"]:
+                    pr_copy = dict(pr)
+                    pr_copy["repo"] = repo
+                    session_key = f"{repo}#{pr['number']}"
+                    pr_copy["active_session"] = active_sessions.get(session_key)
+                    pr_copy["pending_jobs"] = pending_jobs.get(session_key, [])
+                    proj_prs.append(pr_copy)
+            else:
+                loading += 1
+        proj_prs.sort(key=lambda p: p.get("updated_at", ""), reverse=True)
+        result.append({
+            "name": proj["name"],
+            "repos": proj["repos"],
+            "prs": proj_prs,
+            "total": len(proj_prs),
+            "loading": loading,
+        })
+    return result

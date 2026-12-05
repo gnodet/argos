@@ -1,0 +1,510 @@
+"""Session lifecycle — create, start, run, finish, kill, resume, list, transcript."""
+
+import json
+import re
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from typing import Optional
+
+from .config import SCRIPTS_DIR, _READ_ONLY_SESSION_TYPES, _build_session_env
+from .db import _db_lock, _get_db, _repo_to_project, _sse_publish, log
+from .worktrees import _discover_worktree, _ensure_session_worktree
+
+# ---------------------------------------------------------------------------
+# Session Manager
+# ---------------------------------------------------------------------------
+
+_sessions_lock = threading.Lock()
+_active_sessions: dict[str, dict] = {}  # session_id → runtime state
+
+
+def create_session(
+    prompt: str,
+    session_type: str = "manual",
+    repo: str = "",
+    pr: int = 0,
+    branch: str = "",
+    worktree: str = "",
+    job_id: Optional[int] = None,
+    model: str = "",
+    max_turns: Optional[int] = None,
+) -> str:
+    from .queue import resolve_model_turns
+    session_id = str(uuid.uuid4())[:12]
+    project = _repo_to_project(repo)
+    now = time.time()
+
+    if not model or max_turns is None:
+        rule_model, rule_turns, _ = resolve_model_turns(project, session_type)
+        if not model:
+            model = rule_model
+        if max_turns is None:
+            max_turns = rule_turns
+
+    with _db_lock:
+        conn = _get_db()
+        conn.execute(
+            """INSERT INTO sessions
+               (id, job_id, type, repo, project, pr, branch, worktree,
+                status, prompt, original_prompt, created_at, model)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
+            (session_id, job_id, session_type, repo, project, pr,
+             branch, worktree, prompt, prompt, now, model),
+        )
+        conn.commit()
+        conn.close()
+
+    log.info("Session created: %s [%s] %s#%s", session_id, session_type, repo, pr)
+    return session_id
+
+
+def start_session(session_id: str) -> bool:
+    with _db_lock:
+        conn = _get_db()
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        conn.close()
+
+    if not row:
+        log.error("Session not found: %s", session_id)
+        return False
+
+    if row["status"] not in ("pending", "killed"):
+        log.warning("Session %s is %s, cannot start", session_id, row["status"])
+        return False
+
+    threading.Thread(
+        target=_run_session,
+        args=(session_id, dict(row)),
+        daemon=True,
+        name=f"session-{session_id}",
+    ).start()
+    return True
+
+
+def _run_session(session_id: str, session: dict) -> None:
+    from .queue import resolve_model_turns, _get_system_prompt
+    from .github import _refresh_single_pr
+
+    prompt = session["prompt"]
+    worktree = session["worktree"]
+    main_worktree = ""
+    if not worktree and session.get("repo"):
+        main_worktree = _discover_worktree(session["repo"]) or ""
+        worktree = main_worktree
+
+    if session.get("type") not in _READ_ONLY_SESSION_TYPES and main_worktree:
+        iso_wt = _ensure_session_worktree(session, main_worktree)
+        if iso_wt:
+            worktree = iso_wt
+            with _db_lock:
+                conn = _get_db()
+                conn.execute("UPDATE sessions SET worktree=? WHERE id=?",
+                             (iso_wt, session_id))
+                conn.commit()
+                conn.close()
+
+    if not worktree:
+        worktree = str(SCRIPTS_DIR)
+    model = session["model"]
+
+    project = _repo_to_project(session.get("repo", ""))
+    _, max_turns, effort = resolve_model_turns(
+        project, session.get("type", "manual"),
+    )
+
+    claude_sid = session.get("claude_session_id", "")
+
+    cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+           "--dangerously-skip-permissions"]
+    if claude_sid:
+        cmd.extend(["--resume", claude_sid])
+    if model:
+        cmd.extend(["--model", model])
+    cmd.extend(["--max-turns", str(max_turns)])
+    if effort:
+        cmd.extend(["--effort", effort])
+
+    if session.get("type") != "manual" and not claude_sid:
+        cmd.extend(["--append-system-prompt", _get_system_prompt(project, session.get("type", ""))])
+
+    log.info("Starting session %s: %s", session_id, " ".join(cmd[:6]))
+
+    now = time.time()
+    with _db_lock:
+        conn = _get_db()
+        conn.execute(
+            "UPDATE sessions SET status='running', started_at=? WHERE id=?",
+            (now, session_id),
+        )
+        conn.commit()
+        conn.close()
+
+    _sse_publish(session_id, "status", {"status": "running", "started_at": now})
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=worktree,
+            env=_build_session_env(session.get("type", "")),
+        )
+    except Exception as e:
+        log.error("Failed to spawn claude for session %s: %s", session_id, e)
+        _finish_session(session_id, "error", error=str(e))
+        return
+
+    with _sessions_lock:
+        _active_sessions[session_id] = {
+            "proc": proc,
+            "pid": proc.pid,
+            "started_at": now,
+        }
+
+    with _db_lock:
+        conn = _get_db()
+        conn.execute("UPDATE sessions SET pid=? WHERE id=?", (proc.pid, session_id))
+        conn.commit()
+        conn.close()
+
+    seq = 0
+    cost_data = {}
+
+    stderr_chunks: list[bytes] = []
+    def _drain_stderr():
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                stderr_chunks.append(chunk)
+        except Exception:
+            pass
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True,
+                                     name=f"stderr-{session_id[:8]}")
+    stderr_thread.start()
+
+    try:
+        for line in proc.stdout:
+            line = line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                event = {"type": "raw", "text": line}
+
+            seq += 1
+            now = time.time()
+
+            with _db_lock:
+                conn = _get_db()
+                conn.execute(
+                    "INSERT INTO transcript (session_id, seq, ts, type, data) VALUES (?, ?, ?, ?, ?)",
+                    (session_id, seq, now, event.get("type", "unknown"), json.dumps(event)),
+                )
+                conn.commit()
+                conn.close()
+
+            _sse_publish(session_id, "message", event)
+
+            if session.get("pr", 0) == 0:
+                event_str = json.dumps(event)
+                pr_match = re.search(
+                    r'github\.com/([^/]+/[^/]+)/pull/(\d+)', event_str
+                )
+                if pr_match:
+                    detected_repo = pr_match.group(1)
+                    detected_pr = int(pr_match.group(2))
+                    session["pr"] = detected_pr
+                    if not session.get("repo"):
+                        session["repo"] = detected_repo
+                    with _db_lock:
+                        conn = _get_db()
+                        conn.execute(
+                            "UPDATE sessions SET pr=?, repo=COALESCE(NULLIF(repo,''),?) WHERE id=?",
+                            (detected_pr, detected_repo, session_id),
+                        )
+                        conn.commit()
+                        conn.close()
+                    log.info("Session %s: detected PR %s#%d", session_id, detected_repo, detected_pr)
+
+            if event.get("type") == "assistant":
+                msg = event.get("message", {})
+                usage = msg.get("usage", {})
+                if usage:
+                    model_id = msg.get("model", "")
+                    in_tok = usage.get("input_tokens", 0)
+                    out_tok = usage.get("output_tokens", 0)
+                    cache_read = usage.get("cache_read_input_tokens", 0)
+                    cache_write = usage.get("cache_creation_input_tokens", 0)
+                    cost_data["input_tokens"] = cost_data.get("input_tokens", 0) + in_tok
+                    cost_data["output_tokens"] = cost_data.get("output_tokens", 0) + out_tok
+                    cost_data["cache_read"] = cost_data.get("cache_read", 0) + cache_read
+                    cost_data["cache_write"] = cost_data.get("cache_write", 0) + cache_write
+                    cost_data["turns"] = cost_data.get("turns", 0) + 1
+                    if model_id:
+                        cost_data["model"] = model_id
+                    context_tokens = in_tok + cache_read + cache_write
+                    cost_data["context_tokens"] = context_tokens
+                    if "[1m]" in model_id:
+                        cost_data["context_window"] = 1_000_000
+                    elif "opus" in model_id:
+                        cost_data["context_window"] = 200_000
+                    else:
+                        cost_data["context_window"] = 200_000
+                    est = (in_tok * 15 + out_tok * 75 + cache_write * 18.75 + cache_read * 1.5) / 1_000_000
+                    cost_data["cost_usd"] = cost_data.get("cost_usd", 0) + est
+                    if cost_data["turns"] % 3 == 0:
+                        with _db_lock:
+                            conn = _get_db()
+                            conn.execute(
+                                """UPDATE sessions SET input_tokens=?, output_tokens=?,
+                                   cache_read=?, cache_write=?, cost_usd=?,
+                                   model=COALESCE(NULLIF(?, ''), model), turns=?,
+                                   context_tokens=?, context_window=?
+                                   WHERE id=?""",
+                                (cost_data["input_tokens"], cost_data["output_tokens"],
+                                 cost_data["cache_read"], cost_data["cache_write"],
+                                 cost_data["cost_usd"], cost_data.get("model", ""),
+                                 cost_data["turns"],
+                                 cost_data["context_tokens"], cost_data.get("context_window", 200000),
+                                 session_id),
+                            )
+                            conn.commit()
+                            conn.close()
+
+            if event.get("type") == "result":
+                usage = event.get("usage", {})
+                model_usage = event.get("modelUsage", {})
+                first_model = next(iter(model_usage.values()), {}) if model_usage else {}
+                result_text = event.get("result", "")
+                stop_reason = event.get("stop_reason", "")
+                if stop_reason == "end_turn" and result_text:
+                    tail = result_text.strip().split("\n")[-1].strip()
+                    if tail.endswith("?") or re.search(
+                        r"(?i)(please confirm|shall I|should I|do you want|would you like|let me know|your (thoughts|input|preference))",
+                        tail,
+                    ):
+                        stop_reason = "needs_input"
+                cost_data = {
+                    "input_tokens": first_model.get("inputTokens", usage.get("input_tokens", 0)),
+                    "output_tokens": first_model.get("outputTokens", usage.get("output_tokens", 0)),
+                    "cache_read": first_model.get("cacheReadInputTokens", usage.get("cache_read_input_tokens", 0)),
+                    "cache_write": first_model.get("cacheCreationInputTokens", usage.get("cache_creation_input_tokens", 0)),
+                    "cost_usd": event.get("total_cost_usd", first_model.get("costUSD", 0.0)),
+                    "model": first_model.get("canonicalModel", ""),
+                    "turns": event.get("num_turns", 0),
+                    "claude_session_id": event.get("session_id", ""),
+                    "stop_reason": stop_reason,
+                }
+
+    except Exception as e:
+        log.error("Error reading session %s output: %s", session_id, e)
+
+    proc.wait()
+    exit_code = proc.returncode
+
+    stderr_thread.join(timeout=5)
+    stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace")[:2000]
+
+    if exit_code == 0:
+        status = "done"
+    elif cost_data.get("stop_reason"):
+        status = "budget"
+    else:
+        status = "error"
+    _finish_session(
+        session_id, status,
+        exit_code=exit_code,
+        error=stderr_out if exit_code != 0 else "",
+        **cost_data,
+    )
+
+
+def _finish_session(session_id: str, status: str, exit_code: int = -1,
+                     error: str = "", **cost) -> None:
+    from .queue import _on_session_finished, _try_dispatch_next_job, _dispatch_triage_fixes, _babysit_fix_issue_pr, _worker_lock, _finished_sessions
+    from .github import _refresh_single_pr
+
+    now = time.time()
+    with _sessions_lock:
+        _active_sessions.pop(session_id, None)
+
+    with _db_lock:
+        conn = _get_db()
+        conn.execute(
+            """UPDATE sessions SET
+                status=?, finished_at=?, exit_code=?, error=?,
+                input_tokens=COALESCE(?, input_tokens),
+                output_tokens=COALESCE(?, output_tokens),
+                cache_read=COALESCE(?, cache_read),
+                cache_write=COALESCE(?, cache_write),
+                cost_usd=COALESCE(?, cost_usd),
+                model=COALESCE(NULLIF(?, ''), model),
+                turns=COALESCE(?, turns),
+                claude_session_id=COALESCE(NULLIF(?, ''), claude_session_id),
+                stop_reason=COALESCE(NULLIF(?, ''), stop_reason)
+               WHERE id=?""",
+            (status, now, exit_code, error,
+             cost.get("input_tokens"), cost.get("output_tokens"),
+             cost.get("cache_read"), cost.get("cache_write"),
+             cost.get("cost_usd"), cost.get("model"),
+             cost.get("turns"), cost.get("claude_session_id"),
+             cost.get("stop_reason", ""),
+             session_id),
+        )
+        row = conn.execute("SELECT job_id FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row and row["job_id"]:
+            conn.execute(
+                "UPDATE jobs SET status=?, finished_at=? WHERE id=?",
+                (status, now, row["job_id"]),
+            )
+        conn.commit()
+        conn.close()
+
+    _sse_publish(session_id, "status", {"status": status, "finished_at": now})
+
+    _sse_publish("__all__", "notification", {
+        "type": "session_finished",
+        "session_id": session_id,
+        "status": status,
+        "cost_usd": cost.get("cost_usd", 0),
+    })
+
+    log.info("Session %s finished: %s (exit=%s, cost=$%.4f)",
+             session_id, status, exit_code, cost.get("cost_usd", 0))
+
+    with _db_lock:
+        conn = _get_db()
+        s_row = conn.execute(
+            "SELECT repo, pr FROM sessions WHERE id=?", (session_id,)
+        ).fetchone()
+        conn.close()
+    if s_row and s_row["repo"] and s_row["pr"]:
+        threading.Thread(
+            target=_refresh_single_pr,
+            args=(s_row["repo"], s_row["pr"]),
+            daemon=True, name=f"pr-refresh-{session_id[:8]}",
+        ).start()
+
+    with _worker_lock:
+        already = session_id in _finished_sessions
+        _finished_sessions.add(session_id)
+    if already:
+        return
+
+    with _db_lock:
+        conn = _get_db()
+        job_row = conn.execute(
+            """SELECT s.job_id, j.type as job_type FROM sessions s
+               LEFT JOIN jobs j ON s.job_id = j.id WHERE s.id=?""",
+            (session_id,)
+        ).fetchone()
+        conn.close()
+    if job_row and job_row["job_id"]:
+        if status == "done" and job_row["job_type"] == "triage":
+            threading.Thread(target=_dispatch_triage_fixes, daemon=True,
+                             name="triage-dispatch").start()
+        if status == "done" and job_row["job_type"] == "fix-issue":
+            threading.Thread(target=_babysit_fix_issue_pr,
+                             args=(job_row["job_id"],), daemon=True,
+                             name=f"fix-babysit-{job_row['job_id']}").start()
+        _on_session_finished()
+    else:
+        _try_dispatch_next_job()
+
+
+def kill_session(session_id: str) -> bool:
+    with _sessions_lock:
+        state = _active_sessions.get(session_id)
+    if not state:
+        return False
+
+    proc = state["proc"]
+    try:
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    except Exception as e:
+        log.error("Failed to kill session %s: %s", session_id, e)
+        return False
+
+    _finish_session(session_id, "killed")
+    return True
+
+
+def resume_session(session_id: str, prompt: str, model: str = "") -> bool:
+    """Reset a finished session so it can be re-run with --resume."""
+    from .queue import _worker_lock, _finished_sessions
+    with _db_lock:
+        conn = _get_db()
+        conn.execute(
+            """UPDATE sessions SET
+                status='pending', prompt=?, finished_at=NULL,
+                exit_code=NULL, error='',
+                model=COALESCE(NULLIF(?, ''), model)
+               WHERE id=?""",
+            (prompt, model, session_id),
+        )
+        conn.commit()
+        conn.close()
+
+    with _worker_lock:
+        _finished_sessions.discard(session_id)
+
+    log.info("Session %s reset for resume", session_id)
+    return True
+
+
+def get_session(session_id: str) -> Optional[dict]:
+    with _db_lock:
+        conn = _get_db()
+        row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        conn.close()
+    return dict(row) if row else None
+
+
+def list_sessions(limit: int = 50, status: str = "", session_type: str = "",
+                  project: str = "") -> list[dict]:
+    clauses = []
+    params = []
+    if status:
+        if status == "done":
+            clauses.append("status IN ('done', 'budget')")
+        else:
+            clauses.append("status = ?")
+            params.append(status)
+    if session_type:
+        clauses.append("type = ?")
+        params.append(session_type)
+    if project:
+        clauses.append("project = ?")
+        params.append(project)
+    where = " AND ".join(clauses)
+    if where:
+        where = "WHERE " + where
+    with _db_lock:
+        conn = _get_db()
+        rows = conn.execute(
+            f"SELECT * FROM sessions {where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_transcript(session_id: str, since_seq: int = 0) -> list[dict]:
+    with _db_lock:
+        conn = _get_db()
+        rows = conn.execute(
+            "SELECT * FROM transcript WHERE session_id=? AND seq > ? ORDER BY seq",
+            (session_id, since_seq),
+        ).fetchall()
+        conn.close()
+    return [dict(r) for r in rows]
