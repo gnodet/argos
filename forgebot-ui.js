@@ -1,0 +1,3782 @@
+let currentSession = null;
+let sessions = [];
+let eventSource = null;
+let _sseReconnecting = false;
+let notifSource = null;
+let statusFilter = '';
+
+const TOOL_ICONS = {
+  Read: '📄', Edit: '✏️', Write: '📝', Bash: '💻',
+  Agent: '🤖', WebSearch: '🔍', WebFetch: '🌐',
+};
+
+// --- API helpers ---
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, {
+    headers: {'Content-Type': 'application/json'},
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  return r.json();
+}
+
+// --- Session list ---
+async function loadSessions() {
+  const params = statusFilter ? `?status=${statusFilter}` : '';
+  sessions = await api('/sessions' + params);
+  renderSessionList();
+}
+
+function renderSessionList() {
+  const el = document.getElementById('session-list');
+  el.innerHTML = sessions.map(s => {
+    const active = currentSession?.id === s.id ? ' active' : '';
+    const cost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(2)}` : '';
+    const age = formatAge(s.created_at);
+    const ctxPct = s.context_window > 0 ? Math.round((s.context_tokens || 0) / s.context_window * 100) : 0;
+    const ctxColor = ctxPct > 80 ? 'var(--red)' : ctxPct > 50 ? 'var(--yellow)' : 'var(--accent)';
+    const modelShort = (s.model || '').replace('claude-','').replace('[1m]',' 1M');
+    const modeIcon = s.job_id ? '' : '<span title="interactive" style="font-size:.6rem">⚡</span> ';
+    const inputIcon = s.stop_reason === 'needs_input' ? '<span title="waiting for input" style="font-size:.6rem;color:var(--purple)">⏳</span> ' : '';
+    return `<div class="session-item${active}" onclick="selectSession('${s.id}')">
+      <div class="title"><span class="status-dot ${s.status}"></span> ${modeIcon}${inputIcon}${escHtml((s.original_prompt || s.prompt).slice(0, 60))}</div>
+      <div class="meta">
+        <span class="type-badge ${s.type}">${s.type}</span>
+        ${s.repo && s.pr ? `<a href="#pr/${s.repo}/${s.pr}" style="color:var(--fg2);font-size:.68rem" onclick="event.stopPropagation()">${s.repo.split('/').pop()}#${s.pr}</a>` : s.repo ? `<span style="font-size:.68rem">${s.repo.split('/').pop()}</span>` : ''}
+        ${cost ? `<span>${cost}</span>` : ''}
+        ${modelShort ? `<span style="font-size:.65rem;color:var(--fg3)">${modelShort}</span>` : ''}
+        <span>${age}</span>
+      </div>
+      ${s.status === 'running' && ctxPct > 0 ? `<div style="margin-top:.25rem;display:flex;align-items:center;gap:.4rem">
+        <div style="flex:1;height:3px;background:var(--bg3);border-radius:2px"><div style="width:${ctxPct}%;height:100%;background:${ctxColor};border-radius:2px"></div></div>
+        <span style="font-size:.6rem;color:${ctxColor}">${ctxPct}%</span>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function filterSessions(status) {
+  statusFilter = status;
+  document.querySelectorAll('.sidebar-tab').forEach((t, i) => {
+    t.classList.toggle('active', (status === '' && i === 0) || (status === 'running' && i === 1) || (status === 'done' && i === 2));
+  });
+  loadSessions();
+}
+
+// --- Session view ---
+async function selectSession(id) {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+  currentSession = await api(`/sessions/${id}`);
+  renderSessionList();
+  renderChat();
+  const inputArea = document.getElementById('chat-input-area');
+  const chatInput = document.getElementById('chat-input');
+  inputArea.style.display = 'flex';
+  const modelSel = document.getElementById('chat-model');
+  const isRunning = currentSession.status === 'running';
+  const isBudget = currentSession.status === 'budget';
+  document.getElementById('btn-kill').style.display = isRunning ? '' : 'none';
+  document.getElementById('btn-resume').style.display = isBudget ? '' : 'none';
+  if (isRunning) {
+    chatInput.placeholder = 'Type a follow-up — will resume after current run finishes...';
+    chatInput.disabled = false;
+    modelSel.style.display = 'none';
+  } else {
+    chatInput.placeholder = currentSession.claude_session_id
+      ? 'Send a follow-up message (resumes session)...'
+      : 'Send a message (starts a new session)...';
+    chatInput.disabled = false;
+    modelSel.style.display = '';
+    const models = (modelsData || []).filter(m => m.enabled);
+    const curModel = currentSession.model || '';
+    modelSel.innerHTML = `<option value="">${curModel ? curModel.replace('claude-','') : '(default)'}</option>` +
+      models.filter(m => m.id !== curModel).map(m => `<option value="${escHtml(m.id)}">${escHtml(m.label || m.id)}</option>`).join('');
+  }
+  if (currentSession.status === 'running') subscribeSSE(id);
+  switchMainTab(document.querySelector('[data-pane="chat"]'));
+  updateHash();
+}
+
+function renderChat() {
+  const el = document.getElementById('chat-messages');
+  const bar = document.getElementById('chat-session-bar');
+
+  if (!currentSession) {
+    bar.innerHTML = '';
+    el.innerHTML = '<div class="chat-empty">Select a session or create a new one</div>';
+    return;
+  }
+
+  // Session bar
+  const s = currentSession;
+  const modelShort = (s.model || '?').replace('claude-','').replace('[1m]',' 1M');
+  const ctxPct = s.context_window > 0 ? Math.round((s.context_tokens || 0) / s.context_window * 100) : 0;
+  const ctxColor = ctxPct > 80 ? 'var(--red)' : ctxPct > 50 ? 'var(--yellow)' : 'var(--accent)';
+  const cost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
+  const elapsed = s.started_at ? formatDuration((s.finished_at || Date.now()/1000) - s.started_at) : '';
+  const isAuto = !!s.job_id;
+  const modeBadge = isAuto
+    ? '<span style="font-size:.65rem;padding:1px 5px;border-radius:3px;background:#33415533;color:var(--fg3)">auto</span>'
+    : '<span style="font-size:.65rem;padding:1px 5px;border-radius:3px;background:#05966933;color:var(--green)">interactive</span>';
+  bar.innerHTML = `
+    <span class="status-dot ${s.status}"></span>
+    <span style="font-weight:600">${s.status}</span>
+    <span class="type-badge ${s.type}">${s.type}</span>
+    ${modeBadge}
+    ${s.repo ? (s.pr ? `<a href="#pr/${s.repo}/${s.pr}" style="color:var(--accent)">${s.repo}#${s.pr}</a>` : `<span>${s.repo}</span>`) : ''}
+    <span style="color:var(--fg3)">model:</span> <strong>${modelShort}</strong>
+    ${s.turns ? `<span style="color:var(--fg3)">turns:</span> <strong>${s.turns}</strong>` : ''}
+    ${cost ? `<span style="color:var(--fg3)">cost:</span> <strong style="color:var(--accent)">${cost}</strong>` : ''}
+    ${elapsed ? `<span style="color:var(--fg3)">${elapsed}</span>` : ''}
+    ${ctxPct > 0 ? `<span style="color:var(--fg3)">ctx:</span>
+      <div class="ctx-bar"><div class="ctx-fill" style="width:${ctxPct}%;background:${ctxColor}"></div></div>
+      <span style="color:${ctxColor};font-weight:600">${ctxPct}%</span>` : ''}
+  `;
+
+  // System prompt + user prompt at top
+  let headerHtml = '';
+  if (s.system_prompt) {
+    headerHtml += `<div class="tool-call" style="margin-bottom:.75rem">
+      <div class="tool-header" onclick="this.nextElementSibling.classList.toggle('open')" style="color:var(--fg3)">
+        <span class="icon">⚙</span> System prompt <span style="font-weight:400;color:var(--fg3)">(click to expand)</span>
+      </div>
+      <div class="tool-body"><pre style="white-space:pre-wrap">${escHtml(s.system_prompt)}</pre></div>
+    </div>`;
+  }
+  if (s.prompt) {
+    headerHtml += `<div class="msg user"><div class="bubble">${renderGFM(s.prompt, s.repo)}</div>
+      <span class="msg-time">${s.started_at ? formatTime(s.started_at) : ''}</span></div>`;
+  }
+
+  if (!currentSession.transcript?.length) {
+    el.innerHTML = headerHtml + '<div class="chat-empty">Session starting...</div>';
+    return;
+  }
+  el.innerHTML = headerHtml + currentSession.transcript.map(t => {
+    try {
+      const ev = JSON.parse(t.data);
+      return renderEvent(ev, t.ts);
+    } catch(e) { console.error('renderEvent error:', e, t); return ''; }
+  }).filter(Boolean).join('');
+  el.scrollTop = el.scrollHeight;
+}
+
+function formatTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+}
+
+function renderEvent(ev, ts) {
+  const timeTag = ts ? `<span class="msg-time">${formatTime(ts)}</span>` : '';
+  if (ev.type === 'assistant') {
+    const content = ev.message?.content || [];
+    let html = '';
+    for (const block of content) {
+      if (block.type === 'text') {
+        html += `<div class="msg assistant"><div class="bubble">${renderGFM(block.text, currentSession?.repo)}</div>${timeTag}</div>`;
+      } else if (block.type === 'tool_use') {
+        html += renderToolCall(block);
+      }
+    }
+    return html;
+  }
+  if (ev.type === 'user') {
+    const content = ev.message?.content || [];
+    for (const block of content) {
+      if (block.type === 'tool_result') {
+        return renderToolResult(block);
+      }
+    }
+    return '';
+  }
+  if (ev.type === 'result') {
+    const isBudgetResult = currentSession?.status === 'budget';
+    const borderColor = isBudgetResult ? 'var(--purple)' : 'var(--green)';
+    const label = isBudgetResult ? 'Budget exhausted' : 'Session complete';
+    return `<div class="msg assistant"><div class="bubble" style="border-color:${borderColor}">
+      <strong>${label}</strong> — ${ev.num_turns || 0} turns, $${(ev.total_cost_usd || ev.cost_usd || 0).toFixed(4)}
+      ${ev.model ? ` (${ev.model})` : ''}
+    </div></div>`;
+  }
+  return '';
+}
+
+function renderToolCall(block) {
+  const icon = TOOL_ICONS[block.name] || '🔧';
+  const summary = toolSummary(block);
+  const body = JSON.stringify(block.input, null, 2);
+  return `<div class="tool-call">
+    <div class="tool-header" onclick="this.nextElementSibling.classList.toggle('open')">
+      <span class="icon">${icon}</span> ${block.name} <span style="color:var(--fg3);font-weight:400">${escHtml(summary)}</span>
+    </div>
+    <div class="tool-body"><pre>${escHtml(body)}</pre></div>
+  </div>`;
+}
+
+function renderToolResult(block) {
+  if (!block.content) return '';
+  const text = typeof block.content === 'string' ? block.content :
+    block.content.map(c => c.text || '').join('');
+  if (!text || text.length < 3) return '';
+  return `<div class="tool-call">
+    <div class="tool-header" onclick="this.nextElementSibling.classList.toggle('open')">
+      📋 Result <span style="color:var(--fg3)">${text.slice(0, 80)}${text.length > 80 ? '...' : ''}</span>
+    </div>
+    <div class="tool-body"><pre>${escHtml(text)}</pre></div>
+  </div>`;
+}
+
+function toolSummary(block) {
+  const inp = block.input || {};
+  if (block.name === 'Read') return inp.file_path || '';
+  if (block.name === 'Edit') return inp.file_path || '';
+  if (block.name === 'Write') return inp.file_path || '';
+  if (block.name === 'Bash') return (inp.command || '').slice(0, 60);
+  return '';
+}
+
+// --- SSE ---
+function subscribeSSE(id) {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+  eventSource = new EventSource(`/api/sessions/${id}/stream`);
+  eventSource.addEventListener('message', (e) => {
+    const ev = JSON.parse(e.data);
+    if (!currentSession.transcript) currentSession.transcript = [];
+    currentSession.transcript.push({ data: JSON.stringify(ev), type: ev.type, ts: Date.now()/1000 });
+    appendEvent(ev);
+  });
+  eventSource.addEventListener('status', async (e) => {
+    const data = JSON.parse(e.data);
+    if (data.status !== 'running') {
+      eventSource.close();
+      eventSource = null;
+      // Re-fetch full session to pick up claude_session_id and other final fields
+      const fresh = await api(`/sessions/${id}`);
+      if (fresh && fresh.id) Object.assign(currentSession, fresh);
+      else currentSession.status = data.status;
+      document.getElementById('btn-kill').style.display = 'none';
+      document.getElementById('btn-resume').style.display = currentSession.status === 'budget' ? '' : 'none';
+      const chatInput = document.getElementById('chat-input');
+      chatInput.placeholder = currentSession.claude_session_id
+        ? 'Send a follow-up message (resumes session)...'
+        : 'Send a message (starts a new session)...';
+      loadSessions();
+    }
+  });
+  eventSource.onerror = () => {
+    if (eventSource) eventSource.close();
+    eventSource = null;
+    if (_sseReconnecting) return;
+    _sseReconnecting = true;
+    setTimeout(async () => {
+      _sseReconnecting = false;
+      if (currentSession?.id === id) {
+        const fresh = await api(`/sessions/${id}`);
+        if (fresh?.status === 'running') subscribeSSE(id);
+      }
+    }, 3000);
+  };
+}
+
+function appendEvent(ev) {
+  const el = document.getElementById('chat-messages');
+  const empty = el.querySelector('.chat-empty');
+  if (empty) empty.remove();
+  const html = renderEvent(ev);
+  if (html) {
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    el.insertAdjacentHTML('beforeend', html);
+    if (nearBottom) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      _showNewMessageIndicator(el);
+    }
+  }
+}
+
+function _showNewMessageIndicator(container) {
+  if (container.querySelector('.new-msg-indicator')) return;
+  const btn = document.createElement('div');
+  btn.className = 'new-msg-indicator';
+  btn.textContent = '↓ New messages';
+  btn.style.cssText = 'position:sticky;bottom:0;text-align:center;padding:6px;background:var(--accent);color:#000;font-size:.75rem;font-weight:600;cursor:pointer;border-radius:4px 4px 0 0;margin:0 2rem;z-index:10';
+  btn.onclick = () => { container.scrollTop = container.scrollHeight; btn.remove(); };
+  container.appendChild(btn);
+  container.addEventListener('scroll', function _dismiss() {
+    if (container.scrollHeight - container.scrollTop - container.clientHeight < 120) {
+      const ind = container.querySelector('.new-msg-indicator');
+      if (ind) ind.remove();
+      container.removeEventListener('scroll', _dismiss);
+    }
+  });
+}
+
+// --- Actions ---
+async function sendMessage() {
+  const input = document.getElementById('chat-input');
+  const text = input.value.trim();
+  if (!text || !currentSession) return;
+  input.value = '';
+
+  // Show user message immediately
+  const el = document.getElementById('chat-messages');
+  el.insertAdjacentHTML('beforeend',
+    `<div class="msg user"><div class="bubble">${escHtml(text)}</div></div>`);
+  el.scrollTop = el.scrollHeight;
+
+  let result;
+  if (currentSession.status === 'running') {
+    // Queue message — will be sent as a resume after the session finishes
+    showToast('Message queued — will resume after current run', 'accent');
+    // Store pending message and poll for session completion
+    const sid = currentSession.id;
+    let pollAttempts = 0;
+    const pollResume = async () => {
+      pollAttempts++;
+      if (pollAttempts > 60) {
+        showToast('Timed out waiting for session to finish', 'orange');
+        return;
+      }
+      const s = await api(`/sessions/${sid}`);
+      if (s.status && s.status !== 'running') {
+        if (s.claude_session_id) {
+          const r = await api(`/sessions/${sid}/send`, { method: 'POST', body: { message: text } });
+          if (r.session_id) { await loadSessions(); selectSession(r.session_id); }
+        } else {
+          showToast('Session ended without a resumable state', 'orange');
+        }
+      } else {
+        setTimeout(pollResume, 3000);
+      }
+    };
+    setTimeout(pollResume, 3000);
+    return;
+  }
+  const overrideModel = document.getElementById('chat-model')?.value || '';
+  if (currentSession.claude_session_id) {
+    result = await api(`/sessions/${currentSession.id}/send`, { method: 'POST', body: { message: text, model: overrideModel } });
+  } else {
+    result = await api('/sessions', { method: 'POST', body: {
+      prompt: text,
+      type: currentSession.type || 'manual',
+      repo: currentSession.repo || '',
+      pr: currentSession.pr || 0,
+      branch: currentSession.branch || '',
+      worktree: currentSession.worktree || '',
+      model: overrideModel,
+    }});
+  }
+  if (result.session_id) {
+    const isResume = !!currentSession.claude_session_id && result.session_id === currentSession.id;
+    showToast(isResume ? 'Resuming session...' : 'Starting new session...', 'accent');
+    if (isResume) {
+      // Don't re-render chat — the user message is already in the DOM.
+      // Just update status and subscribe to SSE for the response.
+      currentSession.status = 'running';
+      document.getElementById('btn-kill').style.display = '';
+      document.getElementById('chat-input').placeholder = 'Type a follow-up — will resume after current run finishes...';
+      document.getElementById('chat-model').style.display = 'none';
+      subscribeSSE(result.session_id);
+      loadSessions();
+    } else {
+      await loadSessions();
+      selectSession(result.session_id);
+    }
+  } else {
+    showToast(result.error || 'Failed to send', 'red');
+  }
+}
+
+async function killCurrentSession() {
+  if (!currentSession) return;
+  if (!confirm('Kill this session?')) return;
+  await api(`/sessions/${currentSession.id}/kill`, { method: 'POST' });
+  loadSessions();
+}
+
+async function resumeCurrentSession() {
+  if (!currentSession) return;
+  const model = document.getElementById('chat-model').value || '';
+  const result = await api(`/sessions/${currentSession.id}/resume`, {
+    method: 'POST',
+    body: { prompt: 'Continue where you left off. Check your previous messages for context on what remains to be done.', model },
+  });
+  if (result.session_id) {
+    showToast('Session resumed', 'green');
+    await loadSessions();
+    selectSession(result.session_id);
+  }
+}
+
+async function createSession() {
+  const prompt = document.getElementById('ns-prompt').value.trim();
+  if (!prompt) return;
+  const body = {
+    prompt,
+    type: document.getElementById('ns-type').value,
+    repo: document.getElementById('ns-repo').value,
+    pr: parseInt(document.getElementById('ns-pr').value) || 0,
+    worktree: document.getElementById('ns-worktree').value,
+    model: document.getElementById('ns-model').value,
+  };
+  const result = await api('/sessions', { method: 'POST', body });
+  closeNewSessionModal();
+  if (result.session_id) {
+    await loadSessions();
+    selectSession(result.session_id);
+  }
+}
+
+function _populateModelSelect(selId) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  const models = (modelsData || []).filter(m => m.enabled);
+  sel.innerHTML = '<option value="">(default from rules)</option>' +
+    models.map(m => `<option value="${escHtml(m.id)}">${escHtml(m.label || m.id)}</option>`).join('');
+}
+
+function openNewSessionModal() {
+  _populateModelSelect('ns-model');
+  document.getElementById('new-session-modal').classList.add('open');
+}
+
+function closeNewSessionModal() {
+  document.getElementById('new-session-modal').classList.remove('open');
+  document.getElementById('ns-prompt').value = '';
+  document.getElementById('ns-repo').value = '';
+  document.getElementById('ns-pr').value = '';
+  document.getElementById('ns-worktree').value = '';
+  document.getElementById('ns-type').value = 'manual';
+  document.getElementById('ns-model').value = '';
+}
+
+function _getActionPrompt(type, repo, pr, branch) {
+  const action = actionsData.find(a => a.id === type);
+  if (!action || !action.prompt) return '';
+  return action.prompt
+    .replace(/\{repo\}/g, repo || '{repo}')
+    .replace(/\{pr\}/g, pr || '{pr}')
+    .replace(/\{branch\}/g, branch || '{branch}')
+    .replace(/\{signal\}/g, '{signal}')
+    .replace(/\{labels\}/g, '{labels}')
+    .replace(/\{backport_branches\}/g, '{backport_branches}');
+}
+
+function onSessionTypeChanged() {
+  const type = document.getElementById('ns-type').value;
+  if (type === 'manual') return;
+  const repo = document.getElementById('ns-repo').value;
+  const pr = document.getElementById('ns-pr').value;
+  const prompt = _getActionPrompt(type, repo, pr, '');
+  if (prompt) document.getElementById('ns-prompt').value = prompt;
+}
+
+function openPRSession(repo, pr, branch, title) {
+  _populateModelSelect('ns-model');
+  document.getElementById('ns-repo').value = repo;
+  document.getElementById('ns-pr').value = pr;
+  document.getElementById('ns-type').value = 'manual';
+  document.getElementById('ns-prompt').value = `Working on ${repo}#${pr} (branch: ${branch}).\n\n`;
+  document.getElementById('ns-prompt').focus();
+  document.getElementById('new-session-modal').classList.add('open');
+}
+
+// --- Costs ---
+let _costsBase = null;
+let _costsFilter = null;
+let _costsDebounce = null;
+
+async function loadCosts() {
+  _costsBase = await api('/costs');
+  _costsFilter = null;
+  renderCosts(_costsBase, null);
+}
+
+function renderCosts(costs, activeFilter) {
+  const totals = document.getElementById('cost-totals');
+  totals.innerHTML = `
+    <div class="cost-total"><div class="val">$${costs.totals.today.toFixed(2)}</div><div class="lbl">Today</div></div>
+    <div class="cost-total"><div class="val">$${costs.totals.week.toFixed(2)}</div><div class="lbl">This Week</div></div>
+    <div class="cost-total"><div class="val">$${costs.totals.month.toFixed(2)}</div><div class="lbl">This Month</div></div>
+  `;
+  const grid = document.getElementById('costs-grid');
+  const dims = [
+    { data: costs.by_project, key: 'project', title: 'By Project' },
+    { data: costs.by_type, key: 'type', title: 'By Type' },
+    { data: costs.by_model, key: 'model', title: 'By Model' },
+    { data: costs.by_day, key: 'day', title: 'By Day' },
+  ];
+  const maxCost = (arr) => Math.max(...arr.map(r => r.cost), 0.01);
+  grid.innerHTML = dims.map(d => {
+    const isSource = activeFilter && activeFilter.key === d.key;
+    return `<div class="cost-card${isSource ? ' filtered' : ''}"><h3>${d.title}</h3>${costRows(d.data, d.key, maxCost(d.data), activeFilter)}</div>`;
+  }).join('');
+}
+
+function costRows(arr, key, max, activeFilter) {
+  return arr.map(r => {
+    const val = r[key] || '—';
+    const isActive = activeFilter && activeFilter.key === key && activeFilter.value === val;
+    return `<div class="cost-row-wrap${isActive ? ' active' : ''}"
+        onmouseenter="costHover('${key}','${escHtml(val).replace(/'/g, "\\'")}')"
+        onmouseleave="costUnhover()"
+        onclick="costClick('${key}','${escHtml(val).replace(/'/g, "\\'")}')" >
+      <div class="cost-row">
+        <span>${escHtml(val)}</span>
+        <span class="cost-val">$${r.cost.toFixed(2)}</span>
+      </div>
+      <div class="cost-bar"><div class="cost-bar-fill" style="width:${(r.cost/max*100).toFixed(1)}%"></div></div>
+    </div>`;
+  }).join('') || '<div style="color:var(--fg3)">No data yet</div>';
+}
+
+function costHover(key, value) {
+  clearTimeout(_costsDebounce);
+  _costsDebounce = setTimeout(() => costApplyFilter(key, value), 120);
+}
+
+function costUnhover() {
+  clearTimeout(_costsDebounce);
+  if (_costsFilter) return;
+  _costsDebounce = setTimeout(() => {
+    if (!_costsFilter) renderCosts(_costsBase, null);
+  }, 200);
+}
+
+function costClick(key, value) {
+  clearTimeout(_costsDebounce);
+  if (_costsFilter && _costsFilter.key === key && _costsFilter.value === value) {
+    _costsFilter = null;
+    renderCosts(_costsBase, null);
+  } else {
+    _costsFilter = { key, value };
+    costApplyFilter(key, value);
+  }
+}
+
+async function costApplyFilter(key, value) {
+  const costs = await api(`/costs?filter_key=${encodeURIComponent(key)}&filter_value=${encodeURIComponent(value)}`);
+  renderCosts(costs, { key, value });
+}
+
+// --- Column filters/sorting ---
+const _colFilters = {};
+let _colSort = { key: '', dir: '' };
+let _openDropdown = null;
+
+function _colValues(tableId, rows, col) {
+  const vals = new Set();
+  rows.forEach(r => { const v = r[col]; if (v != null && v !== '') vals.add(String(v)); });
+  return [...vals].sort();
+}
+
+function _renderColHeader(tableId, col, label, opts = {}) {
+  const fKey = `${tableId}.${col}`;
+  const hasFilter = _colFilters[fKey] && _colFilters[fKey].size > 0;
+  const isSorted = _colSort.key === fKey;
+  const sortArrow = isSorted ? (_colSort.dir === 'asc' ? '↑' : '↓') : '';
+  const iconClass = hasFilter ? 'col-icon active' : 'col-icon';
+  return `<span class="col-header" onclick="_openColDropdown(event,'${tableId}','${col}')">${label}<span class="${iconClass}">▼</span>${sortArrow ? `<span class="col-sort active">${sortArrow}</span>` : ''}</span>`;
+}
+
+function _renderFilterBar(tableId) {
+  const tags = [];
+  for (const [fKey, vals] of Object.entries(_colFilters)) {
+    if (!fKey.startsWith(tableId + '.') || !vals || vals.size === 0) continue;
+    const col = fKey.slice(tableId.length + 1);
+    for (const v of vals) {
+      tags.push(`<span class="col-filter-tag">${col}: ${escHtml(v)} <span class="remove" onclick="_removeColFilter('${tableId}','${col}','${escHtml(v)}')">&times;</span></span>`);
+    }
+  }
+  if (_colSort.key && _colSort.key.startsWith(tableId + '.')) {
+    const col = _colSort.key.slice(tableId.length + 1);
+    tags.push(`<span class="col-filter-tag">sort: ${col} ${_colSort.dir} <span class="remove" onclick="_clearColSort('${tableId}')">&times;</span></span>`);
+  }
+  if (tags.length) {
+    tags.push(`<span style="cursor:pointer;color:var(--fg3);font-size:.65rem" onclick="_clearAllFilters('${tableId}')">clear all</span>`);
+  }
+  return tags.join('');
+}
+
+function _openColDropdown(e, tableId, col) {
+  e.stopPropagation();
+  const th = e.target.closest('th');
+  if (!th) return;
+  const existing = th.querySelector('.col-dropdown');
+  if (existing && existing.classList.contains('open')) { existing.remove(); _openDropdown = null; return; }
+  _closeDropdowns();
+
+  const fKey = `${tableId}.${col}`;
+  const activeVals = _colFilters[fKey] || new Set();
+  const allVals = _colFilterValues[fKey] || [];
+
+  const dd = document.createElement('div');
+  dd.className = 'col-dropdown open';
+  dd.onclick = e2 => e2.stopPropagation();
+
+  // Sort options
+  const isSortAsc = _colSort.key === fKey && _colSort.dir === 'asc';
+  const isSortDesc = _colSort.key === fKey && _colSort.dir === 'desc';
+  dd.innerHTML = `
+    <div class="col-dd-sort ${isSortAsc?'active':''}" onclick="_setColSort('${tableId}','${col}','asc')">↑ Sort ascending</div>
+    <div class="col-dd-sort ${isSortDesc?'active':''}" onclick="_setColSort('${tableId}','${col}','desc')">↓ Sort descending</div>
+    <div class="col-dd-divider"></div>
+    ${allVals.length > 8 ? `<input class="col-dd-search" placeholder="Search..." oninput="_filterDropdownItems(this)">` : ''}
+    ${allVals.map(v => `<div class="col-dd-item ${activeVals.has(v)?'selected':''}" onclick="_toggleColFilter('${tableId}','${col}',this)" data-val="${escHtml(v)}">${activeVals.has(v)?'✓ ':''}${escHtml(v)}</div>`).join('')}
+  `;
+
+  th.style.position = 'relative';
+  th.appendChild(dd);
+  _openDropdown = dd;
+  const search = dd.querySelector('.col-dd-search');
+  if (search) search.focus();
+}
+
+function _filterDropdownItems(input) {
+  const q = input.value.toLowerCase();
+  input.closest('.col-dropdown').querySelectorAll('.col-dd-item').forEach(it => {
+    it.style.display = it.dataset.val.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+
+function _toggleColFilter(tableId, col, el) {
+  const fKey = `${tableId}.${col}`;
+  if (!_colFilters[fKey]) _colFilters[fKey] = new Set();
+  const val = el.dataset.val;
+  if (_colFilters[fKey].has(val)) _colFilters[fKey].delete(val);
+  else _colFilters[fKey].add(val);
+  _closeDropdowns();
+  _colFilterCallbacks[tableId]?.();
+}
+
+function _removeColFilter(tableId, col, val) {
+  const fKey = `${tableId}.${col}`;
+  if (_colFilters[fKey]) _colFilters[fKey].delete(val);
+  _colFilterCallbacks[tableId]?.();
+}
+
+function _setColSort(tableId, col, dir) {
+  const fKey = `${tableId}.${col}`;
+  if (_colSort.key === fKey && _colSort.dir === dir) { _colSort = {key:'',dir:''}; }
+  else { _colSort = {key: fKey, dir}; }
+  _closeDropdowns();
+  _colFilterCallbacks[tableId]?.();
+}
+
+function _clearColSort(tableId) {
+  _colSort = {key:'',dir:''};
+  _colFilterCallbacks[tableId]?.();
+}
+
+function _clearAllFilters(tableId) {
+  for (const k of Object.keys(_colFilters)) {
+    if (k.startsWith(tableId + '.')) delete _colFilters[k];
+  }
+  if (_colSort.key && _colSort.key.startsWith(tableId + '.')) _colSort = {key:'',dir:''};
+  _colFilterCallbacks[tableId]?.();
+}
+
+function _closeDropdowns() {
+  if (_openDropdown) { _openDropdown.remove(); _openDropdown = null; }
+}
+document.addEventListener('click', _closeDropdowns);
+
+function _applyColFilters(tableId, rows, colAccessor) {
+  let filtered = rows;
+  for (const [fKey, vals] of Object.entries(_colFilters)) {
+    if (!fKey.startsWith(tableId + '.') || !vals || vals.size === 0) continue;
+    const col = fKey.slice(tableId.length + 1);
+    filtered = filtered.filter(r => {
+      const v = colAccessor(r, col);
+      if (Array.isArray(v)) return v.some(x => vals.has(String(x)));
+      return vals.has(String(v));
+    });
+  }
+  if (_colSort.key && _colSort.key.startsWith(tableId + '.')) {
+    const col = _colSort.key.slice(tableId.length + 1);
+    const dir = _colSort.dir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      let va = colAccessor(a, col), vb = colAccessor(b, col);
+      if (Array.isArray(va)) va = va.join(', ');
+      if (Array.isArray(vb)) vb = vb.join(', ');
+      if (va == null) return 1; if (vb == null) return -1;
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+      return String(va).localeCompare(String(vb)) * dir;
+    });
+  }
+  return filtered;
+}
+
+const _colFilterValues = {};
+const _colFilterCallbacks = {};
+
+// --- Jobs ---
+let jobFilter = '';
+let jobPage = 0;
+const JOB_PAGE_SIZE = 50;
+const PRIORITY_LABELS = {1: 'manual', 2: 'review', 3: 'triage', 4: 'fix', 5: 'babysit', 6: 'backport'};
+const PRIORITY_COLORS = {1: 'p1', 2: 'p2', 3: 'p3', 4: 'p4', 5: 'p5', 6: 'p6'};
+
+function setJobFilter(f) {
+  jobFilter = f;
+  jobPage = 0;
+  document.querySelectorAll('.queue-tab').forEach(t => t.classList.toggle('active', t.dataset.f === f));
+  loadJobs();
+}
+
+function setJobPage(p) {
+  jobPage = p;
+  loadJobs();
+}
+
+function formatDuration(seconds) {
+  if (!seconds || seconds < 0) return '—';
+  if (seconds < 60) return Math.round(seconds) + 's';
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  if (m < 60) return m + 'm' + (s > 0 ? s + 's' : '');
+  const h = Math.floor(m / 60);
+  return h + 'h' + (m % 60) + 'm';
+}
+
+async function loadJobs() {
+  const offset = jobPage * JOB_PAGE_SIZE;
+  const params = new URLSearchParams({limit: JOB_PAGE_SIZE, offset});
+  if (jobFilter) params.set('status', jobFilter);
+  const [result, queue, settings] = await Promise.all([
+    api('/jobs?' + params),
+    api('/queue'),
+    api('/settings'),
+  ]);
+  const jobs = Array.isArray(result) ? result : (result.items || []);
+  const totalJobs = Array.isArray(result) ? jobs.length : (result.total || 0);
+  const isPaused = settings.paused;
+
+  // Queue header
+  const hdr = document.getElementById('queue-header');
+  const total = queue.queued + queue.running;
+  hdr.innerHTML = `
+    <div class="queue-stat depth"><div class="val">${queue.queued}</div><div class="lbl">Queued</div></div>
+    <div class="queue-stat running"><div class="val">${queue.running}</div><div class="lbl">Running</div></div>
+    <div class="queue-stat done"><div class="val">${queue.done_today}</div><div class="lbl">Done today</div></div>
+    <div class="queue-stat wait"><div class="val">${formatDuration(queue.avg_wait_s)}</div><div class="lbl">Avg wait</div></div>
+    <div class="queue-stat duration"><div class="val">${formatDuration(queue.avg_run_s)}</div><div class="lbl">Avg duration</div></div>
+    <div class="queue-depth-bar">
+      <div class="bar">
+        ${queue.by_priority.map(p => {
+          const w = total > 0 ? (p.count / total * 100) : 0;
+          const colors = {1:'var(--red)',2:'var(--purple)',3:'var(--accent)',4:'var(--green)',5:'var(--yellow)',6:'var(--orange)'};
+          return `<div class="bar-seg" style="width:${w}%;background:${colors[p.priority]||'var(--fg3)'}"></div>`;
+        }).join('')}
+        ${queue.running > 0 && total > 0 ? `<div class="bar-seg" style="width:${queue.running/total*100}%;background:var(--green);opacity:.5"></div>` : ''}
+      </div>
+      <div class="legend">
+        ${queue.by_priority.map(p => `<span style="--c:${({1:'var(--red)',2:'var(--purple)',3:'var(--accent)',4:'var(--green)',5:'var(--yellow)',6:'var(--orange)'})[p.priority]}">${PRIORITY_LABELS[p.priority]||'?'}: ${p.count}</span>`).join('')}
+      </div>
+    </div>
+    <button onclick="toggleGlobalPause()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:${isPaused?'var(--green)':'var(--orange)'};color:#0f172a">${isPaused?'&#9654; Resume':'&#9208; Pause All'}</button>
+  `;
+
+  // Column headers
+  const TID = 'jobs';
+  const jobCols = [
+    {key:'id',label:'#'},
+    {key:'priority',label:'Priority',filter:true,display:j=>PRIORITY_LABELS[j.priority]||String(j.priority)},
+    {key:'type',label:'Type',filter:true},
+    {key:'repo',label:'Repo',filter:true},
+    {key:'pr',label:'PR'},
+    {key:'signal',label:'Signal',filter:true},
+    {key:'status',label:'Status',filter:true},
+    {key:'wait',label:'Wait'},
+    {key:'duration',label:'Duration'},
+    {key:'session',label:'Session'},
+    {key:'created_at',label:'Created'},
+  ];
+  _colFilterCallbacks[TID] = () => _renderJobsTable(jobs, totalJobs);
+  // Collect unique filter values
+  for (const c of jobCols) {
+    if (!c.filter) continue;
+    const fKey = `${TID}.${c.key}`;
+    const vals = new Set();
+    jobs.forEach(j => {
+      const v = c.display ? c.display(j) : j[c.key];
+      if (v != null && v !== '') vals.add(String(v));
+    });
+    _colFilterValues[fKey] = [...vals].sort();
+  }
+  _renderJobsTable(jobs, totalJobs);
+}
+
+function _renderJobsTable(jobs, totalJobs) {
+  const TID = 'jobs';
+  const jobCols = [
+    {key:'id',label:'#'},
+    {key:'priority',label:'Priority',filter:true,display:j=>PRIORITY_LABELS[j.priority]||String(j.priority)},
+    {key:'type',label:'Type',filter:true},
+    {key:'repo',label:'Repo',filter:true},
+    {key:'pr',label:'PR'},
+    {key:'signal',label:'Signal',filter:true},
+    {key:'status',label:'Status',filter:true},
+    {key:'wait',label:'Wait'},
+    {key:'duration',label:'Duration'},
+    {key:'session',label:'Session'},
+    {key:'created_at',label:'Created'},
+  ];
+
+  document.getElementById('jobs-thead').innerHTML = jobCols.map(c =>
+    `<th>${c.filter ? _renderColHeader(TID, c.key, c.label) : c.label}</th>`
+  ).join('');
+  document.getElementById('jobs-filter-bar').innerHTML = _renderFilterBar(TID);
+
+  // Apply client-side filters/sort
+  const colAccessor = (j, col) => {
+    if (col === 'priority') return PRIORITY_LABELS[j.priority] || String(j.priority);
+    return j[col];
+  };
+  const filtered = _applyColFilters(TID, jobs, colAccessor);
+
+  const body = document.getElementById('jobs-body');
+  const now = Date.now() / 1000;
+  body.innerHTML = filtered.map(j => {
+    const waitTime = j.started_at && j.created_at ? j.started_at - j.created_at : (j.status === 'queued' ? now - j.created_at : null);
+    const runTime = j.finished_at && j.started_at ? j.finished_at - j.started_at : (j.status === 'running' && j.started_at ? now - j.started_at : null);
+    const waitClass = waitTime > 300 ? 'color:var(--red)' : waitTime > 60 ? 'color:var(--orange)' : '';
+    return `<tr>
+      <td>#${j.id}</td>
+      <td><span class="priority-badge ${PRIORITY_COLORS[j.priority]||'p3'}">${PRIORITY_LABELS[j.priority]||j.priority}</span></td>
+      <td><span class="type-badge ${j.type}">${j.type}</span></td>
+      <td>${j.repo ? `<a href="https://github.com/${j.repo}" target="_blank">${j.repo}</a>` : '—'}</td>
+      <td>${j.pr ? `<a href="#pr/${j.repo}/${j.pr}">#${j.pr}</a>` : '—'}</td>
+      <td>${j.signal || '—'}</td>
+      <td><span class="status-dot ${j.status}"></span> ${j.status}</td>
+      <td style="${waitClass}">${formatDuration(waitTime)}</td>
+      <td>${formatDuration(runTime)}</td>
+      <td>${j.session_id ? `<span class="hover-popup"><a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
+      <td title="${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''}">${formatAge(j.created_at)}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="11" style="text-align:center;color:var(--fg3);padding:2rem">No jobs</td></tr>';
+
+  // Pager
+  const totalPages = Math.ceil(totalJobs / JOB_PAGE_SIZE);
+  const pager = document.getElementById('jobs-pager');
+  if (totalPages > 1) {
+    pager.innerHTML = `
+      <button onclick="setJobPage(0)" ${jobPage === 0 ? 'disabled' : ''}>&laquo;</button>
+      <button onclick="setJobPage(${jobPage - 1})" ${jobPage === 0 ? 'disabled' : ''}>&lsaquo; Prev</button>
+      <span class="page-info">Page ${jobPage + 1} of ${totalPages} (${totalJobs} total)</span>
+      <button onclick="setJobPage(${jobPage + 1})" ${jobPage >= totalPages - 1 ? 'disabled' : ''}>Next &rsaquo;</button>
+      <button onclick="setJobPage(${totalPages - 1})" ${jobPage >= totalPages - 1 ? 'disabled' : ''}>&raquo;</button>
+    `;
+  } else {
+    pager.innerHTML = totalJobs > 0 ? `<span class="page-info">${totalJobs} job${totalJobs !== 1 ? 's' : ''}</span>` : '';
+  }
+}
+
+// --- Tab switching + URL routing ---
+function switchMainTab(el, skipHash) {
+  document.querySelectorAll('.main-tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  const pane = el.dataset.pane;
+  document.getElementById('pane-' + pane).classList.add('active');
+  if (pane === 'projects') loadProjects();
+  if (pane === 'costs') loadCosts();
+  if (pane === 'jobs') loadJobs();
+  if (pane === 'gateway') loadGateway();
+  if (pane === 'crons') loadCrons();
+  if (pane === 'triage') loadTriageState();
+  if (pane === 'worktrees') loadWorktrees();
+  if (pane === 'settings') loadSettings();
+  if (!skipHash) updateHash();
+}
+
+let _lastHash = '';
+function updateHash() {
+  const tab = document.querySelector('.main-tab.active')?.dataset?.pane || 'projects';
+  let hash = tab;
+  if (tab === 'projects' && activeProject) hash = `projects/${activeProject}`;
+  if (tab === 'chat' && currentSession) hash = `chat/${currentSession.id}`;
+  if (hash === _lastHash) return;
+  _lastHash = hash;
+  history.pushState(null, '', '#' + hash);
+}
+
+function restoreFromHash() {
+  const hash = (location.hash || '#projects').slice(1);
+  _lastHash = hash;
+  const parts = hash.split('/');
+  const tab = parts[0] || 'projects';
+
+  if (tab === 'pr' && parts.length >= 4) {
+    const repo = `${parts[1]}/${parts[2]}`;
+    const number = parseInt(parts[3], 10);
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl, true);
+    showPRView(repo, number);
+    return;
+  }
+
+  if (tab === 'projects') {
+    // activeProject can be a repo like "apache/maven" (parts[1]/parts[2])
+    if (parts[1] && parts[2]) activeProject = `${parts[1]}/${parts[2]}`;
+    else if (parts[1]) activeProject = parts[1];
+    else activeProject = '__all__';
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl, true);
+    renderProjectTabs();
+    renderProjectPRs();
+  } else {
+    const tabEl = document.querySelector(`[data-pane="${tab}"]`);
+    if (tabEl) switchMainTab(tabEl, true);
+  }
+  if (tab === 'chat' && parts[1]) {
+    selectSession(parts[1]);
+  }
+}
+
+window.addEventListener('hashchange', restoreFromHash);
+
+// --- Helpers ---
+function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function formatAge(ts) {
+  if (!ts) return '—';
+  const s = Math.floor(Date.now()/1000 - ts);
+  if (s < 0) return 'just now';
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  if (s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+}
+function renderMarkdown(text) {
+  // Lightweight markdown: code blocks, inline code, bold, links, PR refs
+  return text
+    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
+    .replace(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/g,
+      '<a href="#pr/$1/$2" title="$1#$2">#$2</a>')
+    .replace(/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)/g,
+      '<a href="#pr/$1/$2" title="PR #$2 on $1">$1#$2</a>')
+    .replace(/\n/g, '<br>');
+}
+const _EMOJI_MAP = {
+  '+1':'👍','-1':'👎','100':'💯','1234':'🔢',
+  'arrow_right':'➡️','arrow_left':'⬅️','arrow_up':'⬆️','arrow_down':'⬇️',
+  'bangbang':'‼️','bell':'🔔','bomb':'💣','book':'📖','bookmark':'🔖',
+  'bug':'🐛','bulb':'💡','camel':'🐫','camera':'📷',
+  'chart_with_upwards_trend':'📈','check':'✔️','checkered_flag':'🏁',
+  'clipboard':'📋','clock1':'🕐','cloud':'☁️','clown_face':'🤡',
+  'coffee':'☕','construction':'🚧','cop':'👮','cross_mark':'❌',
+  'dart':'🎯','email':'📧','exclamation':'❗','eyes':'👀',
+  'fire':'🔥','floppy_disk':'💾','gem':'💎','gift':'🎁',
+  'gear':'⚙️','globe_with_meridians':'🌐','green_heart':'💚','hammer':'🔨',
+  'hash':'#️⃣','heart':'❤️','heavy_check_mark':'✅',
+  'heavy_exclamation_mark':'❗','heavy_minus_sign':'➖','heavy_plus_sign':'➕',
+  'hourglass':'⌛','info':'ℹ️','information_source':'ℹ️','key':'🔑','label':'🏷️',
+  'left_right_arrow':'↔️','lightbulb':'💡','link':'🔗','lock':'🔒',
+  'mag':'🔍','mega':'📣','memo':'📝','microscope':'🔬','muscle':'💪',
+  'no_entry':'⛔','no_entry_sign':'🚫','ok':'🆗','ok_hand':'👌',
+  'package':'📦','page_facing_up':'📄','pencil':'✏️','pencil2':'✏️',
+  'point_right':'👉','pray':'🙏','pushpin':'📌','question':'❓',
+  'recycle':'♻️','red_circle':'🔴','rocket':'🚀','robot':'🤖',
+  'rotating_light':'🚨','round_pushpin':'📍',
+  'scissors':'✂️','seedling':'🌱','shield':'🛡️','ship':'🚢',
+  'skull':'💀','smile':'😄','sparkles':'✨','speech_balloon':'💬',
+  'star':'⭐','star2':'🌟','stop_sign':'🛑','sun':'☀️',
+  'tada':'🎉','target':'🎯','test_tube':'🧪','thumbsup':'👍','thumbsdown':'👎',
+  'tools':'🛠️','trophy':'🏆','truck':'🚚',
+  'unlock':'🔓','up':'🆙',
+  'warning':'⚠️','wave':'👋','white_check_mark':'✅','wrench':'🔧',
+  'x':'❌','zap':'⚡',
+};
+function _replaceEmoji(text) {
+  return text.replace(/:([a-z0-9_+-]+):/g, (m, code) => _EMOJI_MAP[code] || m);
+}
+
+function renderGFM(text, repo) {
+  if (typeof marked !== 'undefined') {
+    // GitHub emoji shortcodes
+    text = _replaceEmoji(text);
+    // Strip HTML comments
+    text = text.replace(/<!--[\s\S]*?-->/g, '');
+    // GitHub alert syntax → styled blockquotes
+    text = text.replace(/^> \[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*\n?/gm, (_, type) => {
+      const icons = {NOTE:'ℹ️',TIP:'💡',IMPORTANT:'❗',WARNING:'⚠️',CAUTION:'🔴'};
+      return `> **${icons[type] || ''} ${type}**\n`;
+    });
+    // PR linkification at markdown level (before parsing, to avoid corrupting HTML attributes)
+    // Bare GitHub PR URLs → markdown links
+    text = text.replace(/(?<!\[|]\()https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/g,
+      '[#$2](#pr/$1/$2)');
+    // repo#NNN → markdown links (but not inside existing markdown links)
+    text = text.replace(/(?<!\[|]\()(?<![\/\w])([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)(?![)\w])/g,
+      '[$1#$2](#pr/$1/$2)');
+    // Bare #NNN → markdown links (with repo context)
+    if (repo) {
+      text = text.replace(/(?<!\[|]\(|[\/\w&])#(\d+)(?![)\w;])/g,
+        `[#$1](#pr/${repo}/$1)`);
+    }
+    const renderer = new marked.Renderer();
+    const origLink = renderer.link.bind(renderer);
+    renderer.link = function(token) {
+      const href = token.href || '';
+      const m = href.match(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/);
+      if (m) { token.href = `#pr/${m[1]}/${m[2]}`; }
+      const html = origLink(token);
+      if (!href.startsWith('#')) return html.replace('<a ', '<a target="_blank" ');
+      return html;
+    };
+    let html = marked.parse(text, { renderer, breaks: true, gfm: true });
+    // Sanitize: let the browser close any unclosed tags from truncated input
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    return tmp.innerHTML;
+  }
+  return renderMarkdown(escHtml(text));
+}
+
+// --- PR hover tooltip ---
+const _prTooltipCache = {};
+let _prTooltipTimer = null;
+const _prTooltipEl = document.getElementById('pr-tooltip');
+
+function _findPRInProjects(repo, number) {
+  for (const p of projectsData) {
+    for (const pr of (p.prs || [])) {
+      if (pr.repo === repo && pr.number === number) return pr;
+    }
+  }
+  return null;
+}
+
+function _showPRTooltip(pr, anchorRect) {
+  const ciLabel = {success:'CI passed', failure:'CI failed', pending:'CI pending', none:'No CI'}[pr.ci||'none'];
+  const ciColor = {success:'var(--green)', failure:'var(--red)', pending:'var(--yellow)'}[pr.ci||'none'] || 'var(--fg3)';
+  const labels = (pr.labels||[]).map(l => `<span class="pr-label" style="background:#${l.color}33;color:#${l.color}">${escHtml(l.name)}</span>`).join('');
+  const bodyClean = pr.body ? pr.body.replace(/<!--[\s\S]*?-->/g, '').trim() : '';
+  const bodyHtml = bodyClean ? renderGFM(bodyClean, pr.repo) : '';
+
+  _prTooltipEl.innerHTML = `
+    <div class="pr-tt-title"><a href="#pr/${pr.repo}/${pr.number}" style="color:var(--fg);text-decoration:none" onmousedown="_prTooltipEl.style.display='none'">${escHtml(pr.title)}</a></div>
+    <div class="pr-tt-meta">
+      <span>${escHtml(pr.author)}</span>
+      <span>+${pr.additions} -${pr.deletions}</span>
+      <span>${formatAge(new Date(pr.updated_at).getTime()/1000)}</span>
+    </div>
+    ${labels ? `<div class="pr-tt-labels">${labels}</div>` : ''}
+    ${renderPRStatusBar(pr, true)}
+    ${bodyHtml ? `<div class="pr-tt-body">${bodyHtml}</div>` : ''}
+  `;
+  _prTooltipEl.style.display = 'block';
+  const tt = _prTooltipEl.getBoundingClientRect();
+  let top = anchorRect.top - tt.height - 8;
+  if (top < 4) top = anchorRect.bottom + 8;
+  let left = anchorRect.left + anchorRect.width / 2 - tt.width / 2;
+  left = Math.max(4, Math.min(left, window.innerWidth - tt.width - 4));
+  _prTooltipEl.style.top = top + 'px';
+  _prTooltipEl.style.left = left + 'px';
+}
+
+let _prTooltipLink = null;
+let _prTooltipHideTimer = null;
+
+function _hideTooltipSoon() {
+  clearTimeout(_prTooltipHideTimer);
+  _prTooltipHideTimer = setTimeout(() => {
+    _prTooltipEl.style.display = 'none';
+    _prTooltipLink = null;
+  }, 200);
+}
+
+_prTooltipEl.addEventListener('mouseenter', () => clearTimeout(_prTooltipHideTimer));
+_prTooltipEl.addEventListener('mouseleave', _hideTooltipSoon);
+
+document.addEventListener('mouseover', (e) => {
+  if (_prTooltipEl.contains(e.target)) { clearTimeout(_prTooltipHideTimer); return; }
+  const link = e.target.closest('a[href^="#pr/"]');
+  if (!link) {
+    if (_prTooltipLink && !_prTooltipLink.contains(e.target)) {
+      clearTimeout(_prTooltipTimer);
+      _hideTooltipSoon();
+    }
+    return;
+  }
+  clearTimeout(_prTooltipHideTimer);
+  if (link === _prTooltipLink) return;
+  _prTooltipLink = link;
+  const m = link.getAttribute('href').match(/^#pr\/([^/]+\/[^/]+)\/(\d+)$/);
+  if (!m) return;
+  const [, repo, numStr] = m;
+  const number = parseInt(numStr, 10);
+  const cacheKey = `${repo}#${number}`;
+
+  clearTimeout(_prTooltipTimer);
+  _prTooltipTimer = setTimeout(async () => {
+    let pr = _prTooltipCache[cacheKey] || _findPRInProjects(repo, number);
+    if (!pr) {
+      try { pr = await api(`/pr/${repo}/${number}`); } catch(e) { return; }
+      if (pr.error) return;
+    }
+    _prTooltipCache[cacheKey] = pr;
+    if (_prTooltipLink === link) _showPRTooltip(pr, link.getBoundingClientRect());
+  }, 300);
+});
+
+// --- Projects ---
+let projectsData = [];
+let activeProject = '__all__';
+let expandedPR = null;
+function currentPRView() {
+  const m = location.hash.match(/^#pr\/([^/]+\/[^/]+)\/(\d+)/);
+  return m ? { repo: m[1], number: parseInt(m[2], 10) } : null;
+}
+
+async function loadProjects() {
+  projectsData = await api('/projects');
+  renderProjectTabs();
+  renderProjectPRs();
+}
+
+function renderProjectTabs() {
+  const el = document.getElementById('proj-tabs');
+  const anyLoading = projectsData.some(p => p.loading > 0);
+  const allTotal = projectsData.reduce((s, p) => s + p.total, 0);
+  const allLoading = projectsData.reduce((s, p) => s + (p.loading || 0), 0);
+  const allDot = allLoading > 0 ? ' <span style="color:var(--yellow)">⟳</span>' : '';
+
+  // Build a list of all repos across projects with their PR counts
+  const repoInfos = [];
+  for (const p of projectsData) {
+    for (const repo of p.repos) {
+      const prs = p.prs.filter(pr => pr.repo === repo);
+      repoInfos.push({ repo, short: repo.split('/').pop(), count: prs.length, project: p.name, loading: !p.prs.length && p.loading > 0 });
+    }
+  }
+
+  el.innerHTML =
+    `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="activeProject='__all__';renderProjectTabs();renderProjectPRs();updateHash()">
+      All <span class="count">${allTotal}</span>${allDot}
+    </div>` +
+    repoInfos.map(r => {
+      const isActive = activeProject === r.repo;
+      const isWatched = watchedRepos.has(r.repo);
+      const watchIcon = isWatched ? '<span style="color:var(--yellow)" title="Polling active">👁</span> ' : '';
+      const loadingDot = r.loading ? ' <span style="color:var(--yellow)">⟳</span>' : '';
+      return `<div class="proj-tab${isActive?' active':''}" onclick="activeProject='${r.repo}';renderProjectTabs();renderProjectPRs();updateHash()">
+        ${watchIcon}${escHtml(r.short)} <span class="count">${r.count}</span>${loadingDot}
+      </div>`;
+    }).join('');
+  if (anyLoading) setTimeout(loadProjects, 3000);
+}
+
+function selectProject(name) {
+  activeProject = name;
+  renderProjectTabs();
+  renderProjectPRs();
+}
+
+function getAllPRs() {
+  const all = [];
+  projectsData.forEach(p => p.prs.forEach(pr => { const c = {...pr}; c._project = p.name; all.push(c); }));
+  return all;
+}
+
+function getActivePRs() {
+  if (activeProject === '__all__') return getAllPRs();
+  // activeProject is a full repo name like "apache/maven"
+  return getAllPRs().filter(pr => pr.repo === activeProject);
+}
+
+function populateFilterDropdowns() {
+}
+
+function getFilteredPRs() {
+  let prs = getActivePRs();
+
+  // Text search
+  const q = (document.getElementById('pf-search')?.value || '').toLowerCase();
+  if (q) {
+    prs = prs.filter(pr =>
+      pr.title.toLowerCase().includes(q) ||
+      pr.author.toLowerCase().includes(q) ||
+      pr.head_ref.toLowerCase().includes(q) ||
+      String(pr.number).includes(q) ||
+      (pr.repo||'').toLowerCase().includes(q)
+    );
+  }
+
+  // Apply column filters and sort (table mode)
+  const tableId = 'pr-table';
+  _colFilterValues[tableId + '.Repo'] = [...new Set(prs.map(p => (p.repo||'').split('/').pop()))].sort();
+  _colFilterValues[tableId + '.CI'] = [...new Set(prs.map(p => p.ci || 'none'))].sort();
+  _colFilterValues[tableId + '.Author'] = [...new Set(prs.map(p => p.author))].sort();
+  _colFilterValues[tableId + '.Labels'] = [...new Set(prs.flatMap(p => (p.labels||[]).map(l => l.name)))].sort();
+  _colFilterValues[tableId + '.Reviews'] = ['approved', 'changes_requested', 'commented', 'none'];
+
+  prs = _applyColFilters(tableId, prs, (row, col) => {
+    if (col === 'Repo') return (row.repo||'').split('/').pop();
+    if (col === 'CI') return row.ci || 'none';
+    if (col === 'Author') return row.author;
+    if (col === '#') return row.number;
+    if (col === 'Title') return row.title;
+    if (col === 'Threads') return row.unresolved_threads?.length || 0;
+    if (col === 'Updated') return row.updated_at || '';
+    if (col === 'Labels') return (row.labels||[]).map(l => l.name);
+    if (col === 'Reviews') {
+      const states = {};
+      (row.reviews||[]).forEach(r => { if(r.author) states[r.author] = r.state; });
+      const vals = Object.values(states);
+      if (vals.includes('APPROVED')) return 'approved';
+      if (vals.includes('CHANGES_REQUESTED')) return 'changes_requested';
+      if (vals.includes('COMMENTED')) return 'commented';
+      return 'none';
+    }
+    return '';
+  });
+
+  // Default sort by PR number descending if no column sort active
+  const sortKey = _colSort.key;
+  if (!sortKey || !sortKey.startsWith(tableId + '.')) {
+    prs.sort((a,b) => b.number - a.number);
+  }
+
+  return prs;
+}
+
+let prViewMode = 'table';
+_colFilterCallbacks['pr-table'] = () => renderProjectPRs();
+
+function setPRView(mode) {
+  prViewMode = mode;
+  document.getElementById('pf-view-cards').style.background = mode === 'cards' ? 'var(--bg3)' : 'var(--bg)';
+  document.getElementById('pf-view-cards').style.color = mode === 'cards' ? 'var(--fg)' : 'var(--fg3)';
+  document.getElementById('pf-view-table').style.background = mode === 'table' ? 'var(--bg3)' : 'var(--bg)';
+  document.getElementById('pf-view-table').style.color = mode === 'table' ? 'var(--fg)' : 'var(--fg3)';
+  renderProjectPRs();
+}
+
+function renderProjectPRs() {
+  if (currentPRView()) return;
+  const el = document.getElementById('proj-content');
+  const allPRs = getActivePRs();
+  const totalLoading = activeProject === '__all__'
+    ? projectsData.reduce((s, p) => s + (p.loading||0), 0)
+    : (projectsData.find(p => p.name === activeProject)?.loading || 0);
+
+  updateWatchButton();
+  if (!allPRs.length && totalLoading > 0) {
+    el.innerHTML = `<div class="chat-empty">Loading ${totalLoading} repositories...</div>`;
+    document.getElementById('pr-filter-bar').innerHTML = '';
+    return;
+  }
+  const prs = getFilteredPRs();
+  document.getElementById('pr-filter-bar').innerHTML = _renderFilterBar('pr-table');
+  document.getElementById('pf-count').textContent = `${prs.length} / ${allPRs.length} PRs`;
+  if (!prs.length) {
+    el.innerHTML = '<div class="chat-empty">No PRs match filters</div>';
+    return;
+  }
+  if (prViewMode === 'table') {
+    el.innerHTML = renderPRTable(prs);
+  } else {
+    el.innerHTML = prs.map(pr => renderPRCard(pr)).join('');
+  }
+}
+
+function renderPRTable(prs) {
+  const rows = prs.map(pr => {
+    const ciClass = pr.ci || 'none';
+    const ciDot = {success:'🟢', failure:'🔴', pending:'🟡', none:'⚪'}[ciClass] || '⚪';
+    const threads = pr.unresolved_threads?.length || 0;
+    const threadsBadge = threads > 0 ? `<span style="color:var(--orange);font-weight:600">${threads}</span>` : '<span style="color:var(--fg3)">0</span>';
+    const repoShort = (pr.repo||'').split('/').pop();
+    const updatedAgo = formatAge(new Date(pr.updated_at).getTime()/1000);
+    const labels = pr.labels.slice(0, 3).map(l => `<span style="background:#${l.color}22;color:#${l.color};font-size:.6rem;padding:0 4px;border-radius:3px">${escHtml(l.name)}</span>`).join(' ');
+
+    const reviewStates = {};
+    const _ds1 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
+    (pr.reviews||[]).forEach(r => { if(r.author) { if (_ds1.has(r.state) || !_ds1.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
+    const reviewIcons = Object.entries(reviewStates).map(([a,s]) => {
+      const icon = {APPROVED:'✓',CHANGES_REQUESTED:'✗',COMMENTED:'💬'}[s]||'';
+      const color = {APPROVED:'var(--green)',CHANGES_REQUESTED:'var(--red)',COMMENTED:'var(--fg3)'}[s]||'var(--fg3)';
+      return icon ? `<span style="color:${color}" title="${a}: ${s}">${icon}</span>` : '';
+    }).filter(Boolean).join('');
+
+    let sessionBadge = '';
+    if (pr.active_session) {
+      const s = pr.active_session;
+      const sCost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
+      sessionBadge = `<span class="hover-popup"><a href="#" onclick="event.stopPropagation();selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'),true);return false" style="font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px;background:${s.status==='running'?'var(--yellow)33':'var(--bg3)'};color:${s.status==='running'?'var(--yellow)':'var(--fg3)'}">${s.type}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:180px"><div><strong>${s.type}</strong> — ${s.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id.slice(0,12)}</div>${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}</span></span>`;
+    }
+
+    pr._babysitting = activeBabysits.has(`${pr.repo}#${pr.number}`);
+    const babysitDot = pr._babysitting ? '<span style="color:var(--yellow)" title="Babysitting">●</span> ' : '';
+
+    return `<tr style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">
+      <td>${babysitDot}<a href="#pr/${pr.repo}/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="font-weight:700;color:var(--accent)">#${pr.number}</a></td>
+      <td><span style="font-size:.7rem;color:var(--fg3)">${escHtml(repoShort)}</span></td>
+      <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(pr.title)}</td>
+      <td style="text-align:center">${ciDot}</td>
+      <td>${escHtml(pr.author)}</td>
+      <td style="text-align:center">${threadsBadge}</td>
+      <td>${reviewIcons}</td>
+      <td><span style="font-size:.7rem">${labels}</span></td>
+      <td>${sessionBadge}</td>
+      <td style="font-size:.72rem;color:var(--fg3)">${updatedAgo}</td>
+    </tr>`;
+  }).join('');
+
+  const tid = 'pr-table';
+  return `<table class="jobs-table" id="${tid}">
+    <thead><tr>
+      <th>${_renderColHeader(tid,'#','#')}</th>
+      <th>${_renderColHeader(tid,'Repo','Repo')}</th>
+      <th>${_renderColHeader(tid,'Title','Title')}</th>
+      <th>${_renderColHeader(tid,'CI','CI')}</th>
+      <th>${_renderColHeader(tid,'Author','Author')}</th>
+      <th>${_renderColHeader(tid,'Threads','Threads')}</th>
+      <th>${_renderColHeader(tid,'Reviews','Reviews')}</th>
+      <th>${_renderColHeader(tid,'Labels','Labels')}</th>
+      <th>Session</th>
+      <th>${_renderColHeader(tid,'Updated','Updated')}</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function renderPRCard(pr) {
+  const ciClass = pr.ci || 'none';
+  const ciLabel = {success:'CI passed', failure:'CI failed', pending:'CI pending', none:'No CI'}[ciClass];
+  const isExpanded = expandedPR === `${pr.repo}#${pr.number}`;
+  const updatedAgo = formatAge(new Date(pr.updated_at).getTime()/1000);
+  const labels = pr.labels.map(l => `<span class="pr-label" style="background:#${l.color}33;color:#${l.color}">${escHtml(l.name)}</span>`).join('');
+  const threads = pr.unresolved_threads?.length || 0;
+  const threadsBadge = threads > 0 ? `<span class="pr-threads">${threads} unresolved</span>` : '';
+
+  const reviewStates = {};
+  const _ds2 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
+  (pr.reviews||[]).forEach(r => { if(r.author) { if (_ds2.has(r.state) || !_ds2.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
+  const reviewBadges = Object.entries(reviewStates).map(([a,s]) => {
+    const icon = {APPROVED:'✓',CHANGES_REQUESTED:'✗',COMMENTED:'💬',PENDING:'⏳',DISMISSED:'—'}[s]||'?';
+    const color = {APPROVED:'var(--green)',CHANGES_REQUESTED:'var(--red)',COMMENTED:'var(--fg2)'}[s]||'var(--fg3)';
+    return `<span style="color:${color}" title="${a}: ${s}">${icon}${a}</span>`;
+  }).join(' ');
+
+  let sessionHtml = '';
+  if (pr.active_session) {
+    const s = pr.active_session;
+    const sCost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
+    sessionHtml = `<div class="pr-session">
+      <span class="status-dot ${s.status}"></span>
+      <span class="type-badge ${s.type}">${s.type}</span>
+      session ${s.id.slice(0,8)}
+      <span class="hover-popup">
+        <a href="#" onclick="selectSession('${s.id}');return false">View</a>
+        <span class="popup-card" style="text-align:left;white-space:normal;min-width:200px">
+          <div><strong>${s.type}</strong> — ${s.status}</div>
+          <div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id}</div>
+          ${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}
+          ${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}
+        </span>
+      </span>
+    </div>`;
+  }
+
+  let detailHtml = '';
+  if (isExpanded) {
+    const checksHtml = (pr.checks||[]).map(c => {
+      const cls = c.status === 'success' ? 'success' : c.status === 'failure' ? 'failure' : 'pending';
+      return `<a href="${c.url||'#'}" target="_blank" class="pr-check ${cls}" title="${c.name}: ${c.status}">${escHtml(c.name.slice(0,30))}</a>`;
+    }).join('');
+
+    const commentsHtml = (pr.last_comments||[]).slice(-3).reverse().map(c =>
+      `<div class="pr-comment"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${escHtml(c.body.slice(0,200))}</div>`
+    ).join('');
+
+    const unresolvedHtml = (pr.unresolved_threads||[]).slice().sort((a,b) => (a.path||'').localeCompare(b.path||'') || (a.line||0)-(b.line||0)).map(t =>
+      `<div class="pr-comment" style="border-left:3px solid var(--orange)"><strong>${escHtml(t.author)}</strong> ${t.path ? `<code>${escHtml(t.path)}${t.line?':'+t.line:''}</code>` : ''}<br>${renderGFM(t.body, pr.repo)}</div>`
+    ).join('');
+
+    detailHtml = `<div class="pr-detail">
+      ${checksHtml ? '<div class="pr-checks">'+checksHtml+'</div>' : ''}
+      ${unresolvedHtml ? '<div class="pr-reviews" style="margin-top:.5rem"><strong style="color:var(--orange)">Unresolved threads</strong>'+unresolvedHtml+'</div>' : ''}
+      ${commentsHtml ? '<div class="pr-reviews" style="margin-top:.5rem"><strong>Recent comments</strong>'+commentsHtml+'</div>' : ''}
+    </div>`;
+  }
+
+  const repoShort = (pr.repo||'').split('/').pop();
+  pr._babysitting = activeBabysits.has(`${pr.repo}#${pr.number}`);
+  const pjobs = pr.pending_jobs || [];
+  const hasPending = pjobs.length > 0;
+  const dis = hasPending ? 'disabled style="opacity:.5;pointer-events:none"' : '';
+
+  const pendingHtml = pjobs.map(j =>
+    `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
+      <span class="type-badge ${j.type}">${j.type}</span>
+      <a href="#" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+      <span style="color:var(--fg3)">${j.signal||''}</span>
+      <span class="status-dot ${j.status}"></span> ${j.status}
+      ${j.session_id ? `<a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+      <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
+    </div>`
+  ).join('');
+
+  return `<div class="pr-card"${pr._babysitting?' style="border-left:3px solid var(--yellow)"':''}>
+    <div class="pr-header">
+      <a class="pr-num" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">#${pr.number}</a>
+      <span class="hover-popup">
+        <span class="pr-repo-badge">${escHtml(repoShort)}</span>
+        <span class="popup-card">${escHtml(pr.repo)}</span>
+      </span>
+      <span class="pr-title" style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">${escHtml(pr.title)}</span>
+      <span class="pr-ci ${ciClass}">${ciLabel}</span>
+      ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
+    </div>
+    <div class="pr-meta">
+      <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
+      <span>${escHtml(pr.author)}</span>
+      <span class="pr-stats"><span class="add">+${pr.additions}</span> <span class="del">-${pr.deletions}</span> ${pr.changed_files} files</span>
+      <span>${updatedAgo}</span>
+      ${labels ? '<span class="pr-labels">'+labels+'</span>' : ''}
+      ${threadsBadge}
+      ${reviewBadges ? '<span>'+reviewBadges+'</span>' : ''}
+    </div>
+    ${sessionHtml}
+    ${pendingHtml}
+    <div class="pr-actions">
+      <button class="primary" ${dis} title="Code review: read the diff, post findings as GitHub PR review comments" onclick="prAction('review','${pr.repo}',${pr.number},'${pr.head_ref}')">Review</button>
+      ${pr._babysitting
+        ? `<button title="Stop watching this PR for events" style="background:#d9770633;color:var(--yellow);border-color:var(--yellow)" onclick="stopBabysit('${pr.repo}',${pr.number})">Stop Babysit</button>`
+        : `<button title="Register this PR in the gateway — Claude sessions are auto-created when CI fails, comments arrive, etc." onclick="startBabysit('${pr.repo}',${pr.number},'${pr.head_ref}')">Babysit</button>`
+      }
+      ${ciClass==='failure'?`<button ${dis} title="Investigate the CI failure, fix the code, and push" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CI_FAILED')">Fix CI</button>`:''}
+      ${pr.mergeable==='CONFLICTING'?`<button ${dis} title="Merge base branch into PR branch to resolve conflicts" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CONFLICTING')">Resolve Conflicts</button>`:''}
+      ${threads>0?`<button ${dis} title="Read unresolved review comments, address each one, and push fixes" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CHANGES_REQUESTED')">Address Comments</button>`:''}
+      <button title="Open a session with custom prompt, repo and PR pre-filled" onclick="openPRSession('${pr.repo}',${pr.number},'${pr.head_ref}','${escHtml(pr.title)}')">Custom...</button>
+      <span class="hover-popup">
+        <button onclick="window.open('${pr.url}','_blank')">GitHub ↗</button>
+        <span class="popup-card">${escHtml(pr.url)}</span>
+      </span>
+    </div>
+    ${detailHtml}
+  </div>`;
+}
+
+function renderPRStatusBar(pr, compact) {
+  const checks = pr.checks || [];
+  const total = checks.length;
+  const counts = { success: 0, failure: 0, pending: 0, skipped: 0 };
+  checks.forEach(c => {
+    const s = (c.status || '').toLowerCase();
+    if (s === 'success') counts.success++;
+    else if (s === 'failure' || s === 'cancelled' || s === 'timed_out' || s === 'startup_failure' || s === 'action_required' || s === 'error') counts.failure++;
+    else if (s === 'skipped' || s === 'neutral') counts.skipped++;
+    else counts.pending++;
+  });
+
+  const pct = (n) => total ? (n / total * 100).toFixed(1) + '%' : '0%';
+  const checksBar = total ? `
+    <div class="pr-status-bar-track">
+      ${counts.success ? `<div class="seg seg-success" style="width:${pct(counts.success)}"></div>` : ''}
+      ${counts.failure ? `<div class="seg seg-failure" style="width:${pct(counts.failure)}"></div>` : ''}
+      ${counts.pending ? `<div class="seg seg-pending" style="width:${pct(counts.pending)}"></div>` : ''}
+      ${counts.skipped ? `<div class="seg seg-skipped" style="width:${pct(counts.skipped)}"></div>` : ''}
+    </div>` : '<div class="pr-status-bar-track"></div>';
+
+  const checksCountsHtml = `<div class="pr-status-counts">
+    ${counts.success ? `<span><span class="dot" style="background:var(--green)"></span>${counts.success}</span>` : ''}
+    ${counts.failure ? `<span><span class="dot" style="background:var(--red)"></span>${counts.failure}</span>` : ''}
+    ${counts.pending ? `<span><span class="dot" style="background:var(--yellow)"></span>${counts.pending}</span>` : ''}
+    ${counts.skipped ? `<span><span class="dot" style="background:var(--fg3)"></span>${counts.skipped}</span>` : ''}
+    ${!total ? '<span style="color:var(--fg3)">—</span>' : ''}
+  </div>`;
+
+  let checksDropdown = '';
+  if (!compact && total) {
+    const order = {failure:0, cancelled:0, timed_out:0, startup_failure:0, action_required:0, error:0, pending:1, in_progress:1, queued:1, skipped:2, neutral:2, success:3};
+    const sorted = [...checks].sort((a, b) => (order[(a.status||'').toLowerCase()]??1) - (order[(b.status||'').toLowerCase()]??1));
+    const dotColor = (s) => {
+      s = (s||'').toLowerCase();
+      if (s === 'success') return 'var(--green)';
+      if (s === 'failure' || s === 'cancelled' || s === 'timed_out' || s === 'startup_failure' || s === 'action_required' || s === 'error') return 'var(--red)';
+      if (s === 'skipped' || s === 'neutral') return 'var(--fg3)';
+      return 'var(--yellow)';
+    };
+    checksDropdown = `<div class="pr-status-checks-dropdown">${sorted.map(c =>
+      `<div class="pr-status-check-row"><span class="dot" style="background:${dotColor(c.status)}"></span><a href="${c.url||'#'}" target="_blank" title="${escHtml(c.name)}: ${c.status}">${escHtml(c.name)}</a></div>`
+    ).join('')}</div>`;
+  }
+
+  const checksWrap = compact ? 'div' : 'div class="pr-status-checks-wrap"';
+  const checksBox = `<${checksWrap}>
+    <div class="pr-status-box">
+      <div class="pr-status-box-header">
+        <span class="pr-status-box-label">Checks ${total ? `(${total})` : ''}</span>
+        ${checksCountsHtml}
+      </div>
+      ${checksBar}
+    </div>
+    ${checksDropdown}
+  </div>`;
+
+  // Reviews box
+  const reviewStates = {};
+  const _ds3 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
+  (pr.reviews||[]).forEach(r => { if (r.author) { if (_ds3.has(r.state) || !_ds3.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
+  const reviewEntries = Object.entries(reviewStates);
+  const reviewIcons = { APPROVED: ['✓', 'var(--green)'], CHANGES_REQUESTED: ['✗', 'var(--red)'], COMMENTED: ['💬', 'var(--fg3)'], PENDING: ['⏳', 'var(--fg3)'], DISMISSED: ['—', 'var(--fg3)'] };
+  const reviewsHtml = reviewEntries.length ? reviewEntries.map(([author, state]) => {
+    const [icon, color] = reviewIcons[state] || ['?', 'var(--fg3)'];
+    return `<span class="pr-status-reviewer" style="color:${color}" title="${author}: ${state}">${icon} ${escHtml(author)}</span>`;
+  }).join('') : '<span style="color:var(--fg3);font-size:.7rem">No reviews</span>';
+
+  const reviewsBox = `<div class="pr-status-box">
+    <div class="pr-status-box-header">
+      <span class="pr-status-box-label">Reviews</span>
+      <div class="pr-status-reviews">${reviewsHtml}</div>
+    </div>
+  </div>`;
+
+  // Threads box
+  const unresolved = (pr.unresolved_threads || []).length;
+  const totalThreads = pr.total_threads || unresolved;
+  const resolved = totalThreads - unresolved;
+  const tPct = (n) => totalThreads ? (n / totalThreads * 100).toFixed(1) + '%' : '0%';
+  const threadsBar = totalThreads ? `
+    <div class="pr-status-bar-track">
+      ${resolved ? `<div class="seg seg-success" style="width:${tPct(resolved)}"></div>` : ''}
+      ${unresolved ? `<div class="seg" style="width:${tPct(unresolved)};background:var(--orange)"></div>` : ''}
+    </div>` : '<div class="pr-status-bar-track"></div>';
+
+  const threadsCountsHtml = `<div class="pr-status-counts">
+    ${resolved ? `<span><span class="dot" style="background:var(--green)"></span>${resolved} resolved</span>` : ''}
+    ${unresolved ? `<span><span class="dot" style="background:var(--orange)"></span>${unresolved} open</span>` : ''}
+    ${!totalThreads ? '<span style="color:var(--fg3)">—</span>' : ''}
+  </div>`;
+
+  const threadsBox = `<div class="pr-status-box">
+    <div class="pr-status-box-header">
+      <span class="pr-status-box-label">Threads</span>
+      ${threadsCountsHtml}
+    </div>
+    ${threadsBar}
+  </div>`;
+
+  // Merge box — composite: conflicts + CI + reviews + threads
+  const mergeIssues = [];
+  const gitMerge = pr.mergeable || 'UNKNOWN';
+  if (gitMerge === 'CONFLICTING') mergeIssues.push('Conflicts');
+  if (counts.failure > 0) mergeIssues.push(`${counts.failure} CI fail`);
+  if (counts.pending > 0) mergeIssues.push(`${counts.pending} CI pending`);
+  const hasChangesRequested = reviewEntries.some(([, s]) => s === 'CHANGES_REQUESTED');
+  const hasApproval = reviewEntries.some(([, s]) => s === 'APPROVED');
+  if (hasChangesRequested) mergeIssues.push('Changes requested');
+  else if (!hasApproval && reviewEntries.length > 0) mergeIssues.push('No approval');
+  if (unresolved > 0) mergeIssues.push(`${unresolved} open thread${unresolved > 1 ? 's' : ''}`);
+
+  let mergeColor, mergeLabel;
+  if (mergeIssues.length === 0 && gitMerge === 'MERGEABLE' && total > 0) {
+    mergeColor = 'var(--green)'; mergeLabel = 'Ready';
+  } else if (gitMerge === 'UNKNOWN' && mergeIssues.length === 0) {
+    mergeColor = 'var(--fg3)'; mergeLabel = 'Unknown';
+  } else {
+    mergeColor = (gitMerge === 'CONFLICTING' || counts.failure > 0 || hasChangesRequested) ? 'var(--red)' : 'var(--yellow)';
+    mergeLabel = mergeIssues.join(' · ') || 'Not ready';
+  }
+  const mergeBox = `<div class="pr-status-box">
+    <div class="pr-status-box-header">
+      <span class="pr-status-box-label">Merge</span>
+      <span style="color:${mergeColor};font-size:.7rem;font-weight:600">${mergeLabel}</span>
+    </div>
+  </div>`;
+
+  return `<div class="pr-status-bar">${checksBox}${reviewsBox}${threadsBox}${mergeBox}</div>`;
+}
+
+function togglePR(key) {
+  expandedPR = expandedPR === key ? null : key;
+  renderProjectPRs();
+}
+
+async function showPRView(repo, number, refresh) {
+  const hash = `pr/${repo}/${number}`;
+  if (_lastHash !== hash) { _lastHash = hash; history.pushState(null, '', '#' + hash); }
+  const el = document.getElementById('proj-content');
+  el.innerHTML = `<div class="chat-empty">${refresh ? 'Refreshing' : 'Loading'} PR...</div>`;
+  const pr = await api(`/pr/${repo}/${number}${refresh ? '?refresh=1' : ''}`);
+  if (pr.error) {
+    window.open(`https://github.com/${repo}/issues/${number}`, '_blank');
+    closePRView();
+    return;
+  }
+  el.innerHTML = renderPRView(pr);
+}
+
+function closePRView() {
+  const hash = activeProject ? `projects/${activeProject}` : 'projects';
+  _lastHash = hash;
+  history.pushState(null, '', '#' + hash);
+  renderProjectPRs();
+}
+
+function renderReviewThreads(threads, repo) {
+  if (!threads || threads.length === 0) return '';
+
+  const fileGroups = {};
+  for (const t of threads) {
+    const path = t.path || '(general)';
+    if (!fileGroups[path]) fileGroups[path] = [];
+    fileGroups[path].push(t);
+  }
+
+  const nUnresolved = threads.filter(t => !t.is_resolved && !t.is_outdated).length;
+  const nResolved = threads.filter(t => t.is_resolved).length;
+  const nOutdated = threads.filter(t => t.is_outdated).length;
+
+  let filterHtml = `<div class="pr-review-filter">
+    <button class="active" onclick="filterReviewThreads(this,'all')">All (${threads.length})</button>
+    ${nUnresolved ? `<button onclick="filterReviewThreads(this,'open')">Open (${nUnresolved})</button>` : ''}
+    ${nResolved ? `<button onclick="filterReviewThreads(this,'resolved')">Resolved (${nResolved})</button>` : ''}
+    ${nOutdated ? `<button onclick="filterReviewThreads(this,'outdated')">Outdated (${nOutdated})</button>` : ''}
+  </div>`;
+
+  const sortedFiles = Object.keys(fileGroups).sort((a, b) => {
+    const aOpen = fileGroups[a].some(t => !t.is_resolved && !t.is_outdated);
+    const bOpen = fileGroups[b].some(t => !t.is_resolved && !t.is_outdated);
+    if (aOpen !== bOpen) return aOpen ? -1 : 1;
+    return a.localeCompare(b);
+  });
+
+  let groupsHtml = '';
+  for (const path of sortedFiles) {
+    const fileThreads = fileGroups[path];
+    const nOpen = fileThreads.filter(t => !t.is_resolved && !t.is_outdated).length;
+    const countLabel = nOpen > 0 ? `${nOpen} open` : `${fileThreads.length} resolved`;
+    const fileName = path === '(general)' ? path : path.split('/').pop();
+    const filePath = path === '(general)' ? '' : path;
+
+    let threadsHtml = '';
+    for (const t of fileThreads) {
+      const statusClass = t.is_outdated ? 'outdated' : t.is_resolved ? 'resolved' : 'open';
+      const statusLabel = t.is_outdated ? 'Outdated' : t.is_resolved ? 'Resolved' : 'Open';
+      const threadClass = t.is_resolved || t.is_outdated ? 'resolved' : '';
+      const dataFilter = t.is_outdated ? 'outdated' : t.is_resolved ? 'resolved' : 'open';
+
+      let commentsHtml = '';
+      for (const c of (t.comments || [])) {
+        const timeStr = c.created_at ? formatAge(new Date(c.created_at).getTime()/1000) : '';
+        commentsHtml += `<div class="pr-review-thread-comment pr-comment">
+          <strong>${escHtml(c.author)}</strong>${timeStr ? `<span class="comment-time">${timeStr}</span>` : ''}
+          <div>${renderGFM(c.body, repo)}</div>
+        </div>`;
+      }
+
+      const isCollapsed = t.is_resolved || t.is_outdated;
+      const collapsedClass = isCollapsed ? ' collapsed' : '';
+      const firstBody = (t.comments && t.comments[0]) ? t.comments[0].body : '';
+      const previewText = firstBody.replace(/\n/g, ' ').slice(0, 120);
+
+      let diffHunkHtml = '';
+      if (t.diff_hunk) {
+        const lines = escHtml(t.diff_hunk).split('\n').map(l => {
+          if (l.startsWith('+')) return `<span class="diff-add">${l}</span>`;
+          if (l.startsWith('-')) return `<span class="diff-del">${l}</span>`;
+          if (l.startsWith('@@')) return `<span class="diff-hdr">${l}</span>`;
+          return l;
+        }).join('\n');
+        diffHunkHtml = `<div class="pr-diff-hunk"><pre>${lines}</pre></div>`;
+      }
+
+      threadsHtml += `<div class="pr-review-thread ${threadClass}${collapsedClass}" data-thread-status="${dataFilter}">
+        <div class="pr-review-thread-header" onclick="toggleReviewThread(this)">
+          <span class="pr-review-thread-toggle">▼</span>
+          ${t.line ? `<span class="pr-review-thread-line">L${t.line}</span>` : ''}
+          <span class="pr-review-thread-status ${statusClass}">${statusLabel}</span>
+          <span class="pr-review-thread-preview">${escHtml(previewText)}</span>
+        </div>
+        <div class="pr-review-thread-body">
+          ${diffHunkHtml}
+          ${commentsHtml}
+        </div>
+      </div>`;
+    }
+
+    groupsHtml += `<div class="pr-review-file-group">
+      <div class="pr-review-file-header" onclick="toggleReviewFileGroup(this)" title="${escHtml(filePath)}">
+        <span class="file-toggle">▼</span>
+        <code style="font-size:.72rem">${escHtml(fileName)}</code>
+        ${filePath && filePath !== fileName ? `<span style="color:var(--fg3);font-size:.65rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(filePath.slice(0, filePath.length - fileName.length))}</span>` : ''}
+        <span class="thread-count">${countLabel}</span>
+      </div>
+      <div class="pr-review-file-threads">${threadsHtml}</div>
+    </div>`;
+  }
+
+  const titleColor = nUnresolved > 0 ? ' style="color:var(--orange)"' : '';
+  return `<div class="pr-view-section pr-review-threads">
+    <div class="pr-view-section-title"${titleColor}>Review Comments (${threads.length})</div>
+    ${filterHtml}
+    ${groupsHtml}
+  </div>`;
+}
+
+function toggleReviewFileGroup(el) {
+  el.classList.toggle('collapsed');
+  const threads = el.nextElementSibling;
+  threads.style.display = el.classList.contains('collapsed') ? 'none' : '';
+}
+
+function toggleReviewThread(headerEl) {
+  headerEl.closest('.pr-review-thread').classList.toggle('collapsed');
+}
+
+function filterReviewThreads(btn, filter) {
+  const section = btn.closest('.pr-review-threads');
+  section.querySelectorAll('.pr-review-filter button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  section.querySelectorAll('.pr-review-thread').forEach(t => {
+    const status = t.dataset.threadStatus;
+    t.style.display = (filter === 'all' || status === filter) ? '' : 'none';
+  });
+  section.querySelectorAll('.pr-review-file-group').forEach(g => {
+    const visible = g.querySelectorAll('.pr-review-thread:not([style*="display: none"])').length;
+    g.style.display = visible > 0 ? '' : 'none';
+  });
+}
+
+function renderPRView(pr) {
+  const repo = pr.repo || '';
+  const repoShort = repo.split('/').pop();
+  const ciClass = pr.ci || 'none';
+  const ciLabel = {success:'CI passed', failure:'CI failed', pending:'CI pending', none:'No CI'}[ciClass];
+  const labels = (pr.labels||[]).map(l => `<span class="pr-label" style="background:#${l.color}33;color:#${l.color}">${escHtml(l.name)}</span>`).join(' ');
+  const updatedAgo = formatAge(new Date(pr.updated_at).getTime()/1000);
+  const createdAgo = formatAge(new Date(pr.created_at).getTime()/1000);
+
+  const pjobs = pr.pending_jobs || [];
+  const hasPending = pjobs.length > 0;
+  const dis = hasPending ? 'disabled style="opacity:.5;pointer-events:none"' : '';
+
+  const reviewCommentsHtml = (pr.reviews||[]).filter(r => r.body && r.body.trim()).slice().reverse().map(r => {
+    const [icon, color] = ({APPROVED:['✓','var(--green)'],CHANGES_REQUESTED:['✗','var(--red)'],COMMENTED:['💬','var(--fg3)']}[r.state]||['?','var(--fg3)']);
+    return `<div class="pr-comment"><strong>${escHtml(r.author)}</strong> <span style="color:${color}">${icon} ${r.state}</span> <span style="color:var(--fg3)">${r.submitted_at ? formatAge(new Date(r.submitted_at).getTime()/1000) : ''}</span><br>${renderGFM(r.body, repo)}</div>`;
+  }).join('');
+
+  const commentsHtml = (pr.last_comments||[]).slice().reverse().map(c =>
+    `<div class="pr-comment"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${renderGFM(c.body, repo)}</div>`
+  ).join('');
+
+  const reviewThreadsHtml = renderReviewThreads(pr.review_threads || [], repo);
+
+  const sessionsHtml = (pr.sessions||[]).map(s => {
+    const sCost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
+    return `<div class="session-row" onclick="selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'))">
+      <span class="status-dot ${s.status}"></span>
+      <span class="type-badge ${s.type}">${s.type}</span>
+      <span>${s.id.slice(0,8)}</span>
+      <span style="color:var(--fg3)">${s.started_at ? formatAge(s.started_at) : ''}</span>
+      ${sCost ? `<span style="color:var(--accent)">${sCost}</span>` : ''}
+      ${s.finished_at ? `<span style="color:var(--fg3)">finished ${formatAge(s.finished_at)}</span>` : ''}
+    </div>`;
+  }).join('') || '<div style="color:var(--fg3);font-size:.78rem">No sessions for this PR</div>';
+
+  const bodyHtml = pr.body
+    ? `<div class="pr-view-body">${renderGFM(pr.body, repo)}</div>`
+    : '<div style="color:var(--fg3);font-size:.82rem;margin-bottom:1rem"><em>No description provided</em></div>';
+
+  const babysitting = activeBabysits.has(`${repo}#${pr.number}`);
+
+  return `
+    <div class="pr-view-header">
+      <button class="pr-view-back" onclick="closePRView()">← Back</button>
+      <span class="pr-view-num">#${pr.number}</span>
+      <span class="pr-repo-badge">${escHtml(repoShort)}</span>
+      <span class="pr-view-title">${escHtml(pr.title)}</span>
+      ${pr.draft ? '<span style="color:var(--yellow);font-size:.75rem;font-weight:600">Draft</span>' : ''}
+      ${labels ? `<span class="pr-labels" style="margin-left:auto">${labels}</span>` : ''}
+      <button class="pr-view-back" onclick="showPRView('${repo}',${pr.number},true)" title="Refresh PR data from GitHub">↻</button>
+      <a href="${pr.url || `https://github.com/${repo}/pull/${pr.number}`}" target="_blank" style="color:var(--fg3);font-size:.78rem;white-space:nowrap">GitHub ↗</a>
+    </div>
+    <div class="pr-meta" style="margin-bottom:.5rem">
+      <span style="font-weight:600">${escHtml(pr.author)}</span>
+      <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
+      <span class="pr-stats"><span class="add">+${pr.additions}</span> <span class="del">-${pr.deletions}</span> ${pr.changed_files} files</span>
+      <span>created <strong>${createdAgo}</strong></span>
+      <span>updated <strong>${updatedAgo}</strong></span>
+    </div>
+    ${renderPRStatusBar(pr, false)}
+
+    ${pjobs.length ? `<div style="margin-bottom:.5rem">${pjobs.map(j =>
+      `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
+        <span class="type-badge ${j.type}">${j.type}</span>
+        <a href="#" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+        <span style="color:var(--fg3)">${j.signal||''}</span>
+        <span class="status-dot ${j.status}"></span> ${j.status}
+        ${j.session_id ? `<a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+        <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
+      </div>`).join('')}</div>` : ''}
+    <div class="pr-actions" style="margin-bottom:.75rem">
+      <button class="primary" ${dis} onclick="prAction('review','${repo}',${pr.number},'${pr.head_ref}')">Review</button>
+      ${babysitting
+        ? `<button style="background:#d9770633;color:var(--yellow);border-color:var(--yellow)" onclick="stopBabysit('${repo}',${pr.number})">Stop Babysit</button>`
+        : `<button onclick="startBabysit('${repo}',${pr.number},'${pr.head_ref}')">Babysit</button>`
+      }
+      ${ciClass==='failure'?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CI_FAILED')">Fix CI</button>`:''}
+      ${pr.mergeable==='CONFLICTING'?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CONFLICTING')">Resolve Conflicts</button>`:''}
+      ${(pr.unresolved_threads||[]).length>0?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CHANGES_REQUESTED')">Address Comments</button>`:''}
+      <button onclick="openPRSession('${repo}',${pr.number},'${pr.head_ref}','${escHtml(pr.title)}')">Custom...</button>
+      ${(() => {
+        const noThreads = (pr.unresolved_threads||[]).length === 0;
+        const approved = (pr.reviews||[]).some(r => r.state==='APPROVED');
+        const isBot = /^(dependabot|renovate|github-actions)\b/i.test(pr.author);
+        const checksOk = (pr.checks||[]).length > 0 && (pr.checks||[]).every(c => {const st=(c.status||'').toLowerCase(); return st==='success'||st==='skipped'||st==='neutral';});
+        const mergeReady = checksOk && noThreads && (approved || isBot);
+        return mergeReady
+          ? `<button style="background:#15803d33;color:var(--green);border-color:var(--green)" onclick="prAction('merge','${repo}',${pr.number},'${pr.head_ref}')">Merge</button>`
+          : `<button onclick="prAction('merge','${repo}',${pr.number},'${pr.head_ref}')">Merge</button>`;
+      })()}
+    </div>
+
+    ${bodyHtml}
+
+    ${reviewCommentsHtml ? `<div class="pr-view-section"><div class="pr-view-section-title">Reviews</div>${reviewCommentsHtml}</div>` : ''}
+    ${reviewThreadsHtml}
+    ${commentsHtml ? `<div class="pr-view-section"><div class="pr-view-section-title">Recent Comments</div>${commentsHtml}</div>` : ''}
+
+    <div class="pr-view-section pr-view-sessions">
+      <div class="pr-view-section-title">Sessions</div>
+      ${sessionsHtml}
+    </div>
+  `;
+}
+
+async function prAction(type, repo, pr, branch, signal) {
+  const result = await api('/jobs', { method: 'POST', body: { type, repo, pr, branch, signal: signal || '' } });
+  if (result.ok) {
+    showToast(`Job #${result.job_id} queued: ${type} ${repo}#${pr}`, 'green');
+    await loadProjects();
+    const pv = currentPRView();
+    if (pv && pv.repo === repo && pv.number === pr) {
+      showPRView(repo, pr);
+    } else {
+      renderProjectPRs();
+    }
+  } else {
+    showToast(result.error || 'Failed', 'red');
+  }
+}
+
+async function cancelJob(jobId) {
+  const result = await api('/jobs/cancel', { method: 'POST', body: { job_id: jobId } });
+  if (result.ok) {
+    showToast(`Job #${jobId} cancelled`, 'accent');
+    await loadProjects();
+    const pv = currentPRView();
+    if (pv) {
+      showPRView(pv.repo, pv.number);
+    } else {
+      renderProjectPRs();
+    }
+  } else {
+    showToast(result.error || 'Failed', 'red');
+  }
+}
+
+async function startBabysit(repo, pr, branch) {
+  const result = await api('/babysit', { method: 'POST', body: { repo, pr, branch } });
+  if (result.ok) {
+    showToast(`Babysitting ${repo}#${pr} — events will auto-create sessions`, 'green');
+    await loadWatches();
+    const pv = currentPRView();
+    if (pv && pv.repo === repo && pv.number === pr) {
+      showPRView(repo, pr);
+    } else {
+      renderProjectPRs();
+    }
+  } else {
+    showToast(`Failed: ${result.message}`, 'red');
+  }
+}
+
+async function stopBabysit(repo, pr) {
+  const result = await api('/babysit/stop', { method: 'POST', body: { repo, pr } });
+  if (result.ok) {
+    showToast(`Stopped babysitting ${repo}#${pr}`, 'accent');
+    await loadWatches();
+    const pv = currentPRView();
+    if (pv && pv.repo === repo && pv.number === pr) {
+      showPRView(repo, pr);
+    } else {
+      renderProjectPRs();
+    }
+  } else {
+    showToast(`Failed: ${result.message}`, 'red');
+  }
+}
+
+let activeBabysits = new Set();
+let watchedRepos = new Set();
+async function loadWatches() {
+  try {
+    const [watches, babysit] = await Promise.all([api('/watches'), api('/babysit')]);
+    activeBabysits = new Set(babysit.map(b => `${b.repo}#${b.pr}`));
+    watchedRepos = new Set(watches.filter(w => w.pr === 0).map(w => w.repo));
+  } catch { activeBabysits = new Set(); watchedRepos = new Set(); }
+}
+
+function updateWatchButton() {
+  const btn = document.getElementById('pf-watch-btn');
+  if (!btn) return;
+  if (activeProject === '__all__') {
+    const allRepos = projectsData.flatMap(p => p.repos);
+    const watchedCount = allRepos.filter(r => watchedRepos.has(r)).length;
+    if (!allRepos.length) { btn.innerHTML = ''; return; }
+    if (watchedCount === allRepos.length) {
+      btn.innerHTML = `<button onclick="projectsData.forEach(p=>unwatchProject(p.name))" style="padding:3px 10px;border:1px solid var(--yellow);background:var(--yellow)22;color:var(--yellow);border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600" title="Stop polling all repos">👁 All watched</button>`;
+    } else if (watchedCount === 0) {
+      btn.innerHTML = `<button onclick="projectsData.forEach(p=>watchProject(p.name))" style="padding:3px 10px;border:1px solid var(--bg3);background:var(--bg);color:var(--fg2);border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600" title="Watch for review requests, CI green, and backport labels">Watch All</button>`;
+    } else {
+      btn.innerHTML = `<span style="font-size:.72rem;color:var(--fg3)">${watchedCount}/${allRepos.length} watched</span>`;
+    }
+    return;
+  }
+  // activeProject is a repo name
+  const isWatched = watchedRepos.has(activeProject);
+  if (isWatched) {
+    btn.innerHTML = `<button onclick="unwatchRepo('${activeProject}')" style="padding:3px 10px;border:1px solid var(--yellow);background:var(--yellow)22;color:var(--yellow);border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600" title="Stop polling this repo">👁 Watching</button>`;
+  } else {
+    btn.innerHTML = `<button onclick="watchRepo('${activeProject}')" style="padding:3px 10px;border:1px solid var(--bg3);background:var(--bg);color:var(--fg2);border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600" title="Watch for review requests, CI green, and backport labels">Watch</button>`;
+  }
+}
+
+async function watchProject(name) {
+  const r = await api('/watch/project', { method: 'POST', body: { project: name } });
+  if (r.ok) {
+    showToast('Watching ' + name + ' — polling for events on all repos', 'green');
+    await loadWatches();
+    renderProjectTabs();
+    renderProjectPRs();
+  } else {
+    showToast(r.error || 'Failed', 'red');
+  }
+}
+
+async function unwatchProject(name) {
+  const r = await api('/watch/project/stop', { method: 'POST', body: { project: name } });
+  if (r.ok) {
+    showToast('Stopped watching ' + name, 'accent');
+    await loadWatches();
+    renderProjectTabs();
+    renderProjectPRs();
+  } else {
+    showToast(r.error || 'Failed', 'red');
+  }
+}
+
+async function watchRepo(repo) {
+  const r = await api('/watch', { method: 'POST', body: { repo, pr: 0, route: 'forgebot', signals: ['REVIEW_REQUESTED', 'CI_GREEN', 'LABELED'] } });
+  if (r.ok) {
+    showToast('Watching ' + repo.split('/').pop(), 'green');
+    await loadWatches();
+    renderProjectTabs();
+    renderProjectPRs();
+  } else {
+    showToast(r.error || 'Failed', 'red');
+  }
+}
+
+async function unwatchRepo(repo) {
+  const r = await api('/gateway/remove', { method: 'POST', body: { repo, pr: 0, route: 'forgebot' } });
+  if (r.ok) {
+    showToast('Stopped watching ' + repo.split('/').pop(), 'accent');
+    await loadWatches();
+    renderProjectTabs();
+    renderProjectPRs();
+  } else {
+    showToast(r.error || 'Failed', 'red');
+  }
+}
+
+async function refreshProject(repo) {
+  await api(`/pr/${repo}/refresh`, { method: 'POST' });
+  loadProjects();
+}
+
+// --- Gateway ---
+let gwData = null;
+let gwHistoryData = [];
+let gwHistoryTotal = 0;
+let gwHistoryPage = 0;
+const GW_HISTORY_PAGE_SIZE = 100;
+let gwTab = 'history';
+
+function setGwTab(tab) {
+  gwTab = tab;
+  document.querySelectorAll('#gw-tabs .queue-tab').forEach(t => t.classList.toggle('active', t.dataset.gt === tab));
+  document.getElementById('gw-listeners').style.display = tab === 'listeners' ? '' : 'none';
+  document.getElementById('gw-history').style.display = tab === 'history' ? '' : 'none';
+  if (tab === 'history') loadGwHistory();
+}
+
+async function loadGateway() {
+  gwData = await api('/gateway');
+  renderGateway(gwData);
+  loadGwHistory();
+}
+
+const SIG_COLORS = {
+  PUSHED:'#2563eb', CI_GREEN:'#15803d', CI_FAILED:'#dc2626', CI_CANCELLED:'#d97706',
+  OPENED:'#16a34a', MERGED:'#7c3aed', CLOSED:'#6b7280', NEW_COMMENTS:'#0891b2',
+  APPROVED:'#059669', CHANGES_REQUESTED:'#b45309', REVIEW_REQUESTED:'#7c3aed',
+  LABELED:'#9333ea', DRAFT:'#92400e',
+};
+
+function renderGateway(data) {
+  const h = data.health || {};
+  const s = data.settings || {};
+  const watches = data.watches || [];
+  const babysitPrs = data.babysit_prs || [];
+
+  document.getElementById('gw-header').innerHTML = `
+    <div class="queue-stat"><div class="val" style="color:var(--green)">Embedded</div><div class="lbl">Gateway</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--accent)">${h.listeners||watches.length}</div><div class="lbl">Listeners</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--yellow)">${h.prs||0}</div><div class="lbl">PRs tracked</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--purple)">${h.babysitting||babysitPrs.length}</div><div class="lbl">Babysitting</div></div>
+    <div class="queue-stat"><div class="val">${s.paused?'<span style="color:var(--red)">Paused</span>':'<span style="color:var(--green)">Active</span>'}</div><div class="lbl">Status</div></div>
+    <button onclick="toggleGwPause()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:${s.paused?'var(--green)':'var(--orange)'};color:#0f172a">${s.paused?'&#9654; Resume':'&#9208; Pause'}</button>
+  `;
+
+  // Store watches for filtering
+  _gwWatches = watches;
+  const TID = 'gwl';
+  const cols = ['repo','route'];
+  for (const col of cols) {
+    const fKey = `${TID}.${col}`;
+    const vals = new Set();
+    watches.forEach(w => { const v = w[col]; if (v) vals.add(String(v)); });
+    _colFilterValues[fKey] = [...vals].sort();
+  }
+  _colFilterCallbacks[TID] = () => _renderListenersTable(_gwWatches);
+  _renderListenersTable(watches);
+}
+
+let _gwWatches = [];
+
+function _renderListenersTable(watches) {
+  const TID = 'gwl';
+  const listCols = [
+    {key:'repo',label:'Repo',filter:true},
+    {key:'pr',label:'PR'},
+    {key:'route',label:'Route',filter:true},
+    {key:'signals',label:'Signals'},
+    {key:'branch',label:'Branch'},
+    {key:'deliver',label:'Deliver'},
+    {key:'added_at',label:'Registered'},
+    {key:'_actions',label:''},
+  ];
+  document.getElementById('gw-listeners-thead').innerHTML = listCols.map(c =>
+    `<th>${c.filter ? _renderColHeader(TID, c.key, c.label) : c.label}</th>`
+  ).join('');
+  document.getElementById('gw-listeners-filter-bar').innerHTML = _renderFilterBar(TID);
+
+  const colAccessor = (w, col) => w[col];
+  const filtered = _applyColFilters(TID, watches, colAccessor);
+
+  document.getElementById('gw-body').innerHTML = filtered.map(w => {
+    const isForgebot = w.route === 'forgebot';
+    const prDisplay = w.pr === 0 ? '<span style="color:var(--fg3)">wildcard</span>' :
+      `<a href="#pr/${w.repo}/${w.pr}">#${w.pr}</a>`;
+    const signals = (w.signals||['*']).map(s =>
+      s === '*' ? '<span style="background:#374151;color:#fff;font-size:.65rem;padding:1px 5px;border-radius:9px">* all</span>' :
+      `<span style="background:${SIG_COLORS[s]||'#374151'}33;color:${SIG_COLORS[s]||'#94a3b8'};font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px">${s}</span>`
+    ).join(' ');
+    const rowStyle = isForgebot ? 'border-left:3px solid var(--yellow)' : '';
+    const isPaused = w.paused;
+    const pauseStyle = isPaused ? 'opacity:.5' : '';
+    const pauseBtn = isPaused
+      ? `<button onclick="toggleWatchPause('${w.repo}',${w.pr},'${w.route}',false)" style="background:var(--green);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem" title="Resume this listener">&#9654;</button>`
+      : `<button onclick="toggleWatchPause('${w.repo}',${w.pr},'${w.route}',true)" style="background:var(--orange);color:#0f172a;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem" title="Pause this listener">&#9208;</button>`;
+    return `<tr style="${rowStyle};${pauseStyle}">
+      <td><strong>${escHtml(w.repo)}</strong></td>
+      <td>${prDisplay}</td>
+      <td><code style="font-size:.78rem;${isForgebot?'color:var(--yellow)':''}">${escHtml(w.route)}</code></td>
+      <td>${signals}</td>
+      <td><code style="font-size:.72rem">${escHtml(w.branch||'—')}</code></td>
+      <td><code style="font-size:.72rem">${escHtml(w.deliver||'—')}</code></td>
+      <td>${w.added_at ? formatAge(w.added_at) : '—'}</td>
+      <td style="white-space:nowrap">
+        ${pauseBtn}
+        <button onclick="removeGatewayWatch('${w.repo}',${w.pr},'${w.route}')" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem;margin-left:.25rem" title="Remove this listener">&#10005;</button>
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--fg3);padding:2rem">No listeners registered</td></tr>';
+}
+
+async function removeGatewayWatch(repo, pr, route) {
+  if (!confirm('Remove this listener?')) return;
+  await api('/gateway/remove', { method: 'POST', body: { repo, pr, route } });
+  loadGateway();
+  loadWatches();
+  showToast('Removed ' + repo + '#' + pr + ' (' + route + ')', 'accent');
+}
+
+async function toggleGwPause() {
+  await toggleGlobalPause();
+  loadGateway();
+}
+
+async function toggleGlobalPause() {
+  const settings = await api('/settings');
+  const target = settings.paused ? '/resume' : '/pause';
+  const result = await api(target, { method: 'POST' });
+  if (result.ok) {
+    showToast(result.message, settings.paused ? 'green' : 'orange');
+    const activePane = document.querySelector('.main-tab.active')?.dataset?.pane;
+    if (activePane === 'jobs') loadJobs();
+    if (activePane === 'gateway') loadGateway();
+    if (activePane === 'triage') loadTriageState();
+    if (activePane === 'crons') loadCrons();
+  }
+}
+
+async function toggleWatchPause(repo, pr, route, pause) {
+  const target = pause ? '/watch/pause' : '/watch/resume';
+  const result = await api(target, { method: 'POST', body: { repo, pr, route } });
+  if (result.ok) {
+    showToast(result.message, pause ? 'accent' : 'green');
+    loadGateway();
+  } else {
+    showToast(result.message || 'Failed', 'red');
+  }
+}
+
+async function loadGwHistory() {
+  const offset = gwHistoryPage * GW_HISTORY_PAGE_SIZE;
+  const result = await api(`/history?limit=${GW_HISTORY_PAGE_SIZE}&offset=${offset}`);
+  gwHistoryData = Array.isArray(result) ? result : (result.items || []);
+  gwHistoryTotal = Array.isArray(result) ? gwHistoryData.length : (result.total || 0);
+
+  const TID = 'gwh';
+  const cols = ['kind','repo','signal','route','result'];
+  for (const col of cols) {
+    const fKey = `${TID}.${col}`;
+    const vals = new Set();
+    gwHistoryData.forEach(e => { const v = e[col]; if (v) vals.add(String(v)); });
+    _colFilterValues[fKey] = [...vals].sort();
+  }
+  _colFilterCallbacks[TID] = renderGwHistoryTable;
+  renderGwHistoryTable();
+}
+
+function setGwHistoryPage(p) {
+  gwHistoryPage = p;
+  loadGwHistory();
+}
+
+function renderGwHistoryTable() {
+  const TID = 'gwh';
+  const KIND_BG = {
+    webhook_received:'#7c3aed', poll_signal:'#1d4ed8', coalesced:'#0891b2',
+    dispatched:'#15803d', skipped:'#6b7280'
+  };
+
+  const gwCols = [
+    {key:'ts',label:'Time'},
+    {key:'kind',label:'Kind',filter:true},
+    {key:'repo',label:'Repo',filter:true},
+    {key:'pr',label:'PR'},
+    {key:'signal',label:'Signal',filter:true},
+    {key:'route',label:'Route',filter:true},
+    {key:'result',label:'Result',filter:true},
+    {key:'detail',label:'Detail'},
+  ];
+  document.getElementById('gw-history-thead').innerHTML = gwCols.map(c =>
+    `<th>${c.filter ? _renderColHeader(TID, c.key, c.label) : c.label}</th>`
+  ).join('');
+  document.getElementById('gw-history-filter-bar').innerHTML = _renderFilterBar(TID);
+
+  const colAccessor = (e, col) => e[col];
+  const rows = _applyColFilters(TID, gwHistoryData, colAccessor);
+
+  document.getElementById('gw-history-body').innerHTML = rows.length ? rows.map(e => `<tr>
+    <td style="white-space:nowrap;font-size:.78rem">${new Date(e.ts*1000).toLocaleTimeString()}</td>
+    <td><span style="background:${KIND_BG[e.kind]||'#374151'};color:#fff;font-size:.65rem;padding:1px 5px;border-radius:9px">${e.kind}</span></td>
+    <td><strong>${escHtml(e.repo)}</strong></td>
+    <td>${e.pr === 0 ? 'wildcard' : `<a href="#pr/${e.repo}/${e.pr}">#${e.pr}</a>`}</td>
+    <td><span style="background:${SIG_COLORS[e.signal]||'#374151'}33;color:${SIG_COLORS[e.signal]||'#94a3b8'};font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px">${e.signal}</span></td>
+    <td>${e.route ? '<code>'+escHtml(e.route)+'</code>' : '\u2014'}</td>
+    <td>${e.result}</td>
+    <td style="font-size:.78rem;color:var(--fg3)">${escHtml(e.detail||'')}${e.job_id ? ` <a href="#" onclick="setJobFilter('');switchMainTab(document.querySelector('[data-pane=jobs]'));return false" title="Job #${e.job_id}">job&nbsp;#${e.job_id}</a>` : ''}</td>
+  </tr>`).join('') : '<tr><td colspan="8" style="color:var(--fg3);text-align:center;padding:2rem">No events</td></tr>';
+
+  // Pager
+  const totalPages = Math.ceil(gwHistoryTotal / GW_HISTORY_PAGE_SIZE);
+  const pager = document.getElementById('gw-history-pager');
+  if (totalPages > 1) {
+    pager.innerHTML = `
+      <button onclick="setGwHistoryPage(0)" ${gwHistoryPage === 0 ? 'disabled' : ''}>&laquo;</button>
+      <button onclick="setGwHistoryPage(${gwHistoryPage - 1})" ${gwHistoryPage === 0 ? 'disabled' : ''}>&lsaquo; Prev</button>
+      <span class="page-info">Page ${gwHistoryPage + 1} of ${totalPages} (${gwHistoryTotal} events)</span>
+      <button onclick="setGwHistoryPage(${gwHistoryPage + 1})" ${gwHistoryPage >= totalPages - 1 ? 'disabled' : ''}>Next &rsaquo;</button>
+      <button onclick="setGwHistoryPage(${totalPages - 1})" ${gwHistoryPage >= totalPages - 1 ? 'disabled' : ''}>&raquo;</button>
+    `;
+  } else {
+    pager.innerHTML = gwHistoryTotal > 0 ? `<span class="page-info">${gwHistoryTotal} event${gwHistoryTotal !== 1 ? 's' : ''}</span>` : '';
+  }
+}
+
+// --- Worktrees ---
+async function loadWorktrees() {
+  const data = await api('/worktrees');
+  const managed = data.managed || [];
+  const projects = data.projects || {};
+
+  const active = managed.filter(w => w.status === 'active' && w.exists);
+  const stale = managed.filter(w => !w.exists);
+  const lastCleanup = data.last_cleanup
+    ? formatAge(data.last_cleanup)
+    : 'never';
+  const lastRemoved = data.last_cleanup_removed || 0;
+
+  document.getElementById('wt-header').innerHTML = `
+    <div class="queue-stat"><div class="val" style="color:var(--accent)">${active.length}</div><div class="lbl">Active</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--fg3)">${stale.length}</div><div class="lbl">Stale</div></div>
+    <div class="queue-stat"><div class="val">${Object.keys(projects).length}</div><div class="lbl">Projects</div></div>
+    <div class="queue-stat"><div class="val" style="font-size:.85rem">${lastCleanup}</div><div class="lbl">Last Cleanup${lastRemoved ? ` (${lastRemoved} removed)` : ''}</div></div>
+    <button onclick="cleanupWorktrees()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:var(--orange);color:#0f172a">Cleanup Now</button>
+  `;
+
+  document.getElementById('wt-body').innerHTML = managed.length ? managed.map(w => {
+    const prLink = w.pr
+      ? `<a href="#pr/${w.repo}/${w.pr}" onclick="showPRView('${w.repo}',${w.pr});switchMainTab(document.querySelector('[data-pane=projects]'),true);return false">#${w.pr}</a>`
+      : '';
+    const branchBadge = w.branch
+      ? `<code style="font-size:.72rem;background:var(--bg2);padding:1px 5px;border-radius:3px">${escHtml(w.branch)}</code>`
+      : '';
+    const statusColor = !w.exists ? 'var(--red)' : w.status === 'active' ? 'var(--green)' : 'var(--fg3)';
+    const statusText = !w.exists ? 'missing' : w.status;
+    const shortPath = w.path.replace(/^.*\.forgebot\/worktrees\//, '');
+    return `<tr>
+      <td><strong>${escHtml(w.project)}</strong></td>
+      <td>${prLink} ${branchBadge}</td>
+      <td><code style="font-size:.72rem" title="${escHtml(w.path)}">${escHtml(shortPath)}</code></td>
+      <td>${formatAge(w.last_used_at)}</td>
+      <td>${formatAge(w.created_at)}</td>
+      <td><span style="color:${statusColor};font-weight:600;font-size:.75rem">${statusText}</span></td>
+      <td>
+        <button onclick="removeWorktree(${w.id})" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem;line-height:1" title="Remove worktree"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg></button>
+      </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--fg3);padding:2rem">No managed worktrees</td></tr>';
+}
+
+async function removeWorktree(id) {
+  if (!confirm('Remove this worktree? Active sessions using it may break.')) return;
+  const r = await api('/worktrees/remove', { method: 'POST', body: { id } });
+  if (r.ok) {
+    showToast('Worktree removed', 'green');
+    loadWorktrees();
+  } else {
+    showToast(r.error || 'Failed to remove', 'red');
+  }
+}
+
+async function cleanupWorktrees() {
+  const r = await api('/worktrees/cleanup', { method: 'POST', body: {} });
+  showToast(`Cleaned up ${r.removed} worktree(s)`, r.removed > 0 ? 'green' : 'accent');
+  loadWorktrees();
+}
+
+// --- Settings ---
+let rulesData = [];
+let promptsData = {};
+const PROMPT_KEYS = [
+  {key: 'review', label: 'Review', desc: 'When a review is requested'},
+  {key: 'CI_FAILED', label: 'CI Failed', desc: 'When CI fails on a PR'},
+  {key: 'CHANGES_REQUESTED', label: 'Changes Requested', desc: 'When a reviewer requests changes'},
+  {key: 'NEW_COMMENTS', label: 'New Comments', desc: 'When new comments are posted'},
+  {key: 'CI_GREEN', label: 'CI Green', desc: 'When CI passes'},
+  {key: 'APPROVED', label: 'Approved', desc: 'When a PR is approved'},
+  {key: 'merge', label: 'Merge', desc: 'Squash-merge a PR'},
+  {key: 'backport', label: 'Backport', desc: 'When a backport is needed'},
+  {key: 'default', label: 'Default', desc: 'Fallback for unknown signals'},
+];
+
+let activeSettingsTab = 'general';
+
+function switchSettingsTab(tab, el) {
+  activeSettingsTab = tab;
+  document.querySelectorAll('#settings-tabs .proj-tab').forEach(t => t.classList.remove('active'));
+  if (el) el.classList.add('active');
+  document.querySelectorAll('.settings-sub').forEach(s => {
+    s.style.display = 'none';
+    s.classList.remove('active');
+  });
+  const pane = document.getElementById('stab-' + tab);
+  if (pane) {
+    pane.style.display = tab === 'files' ? 'flex' : '';
+    pane.classList.add('active');
+  }
+  loadSettingsTab(tab);
+}
+
+async function loadSettingsTab(tab) {
+  if (tab === 'files') loadFileExplorer();
+  if (tab === 'prompts') {
+    if (!promptsData || !Object.keys(promptsData).length) {
+      promptsData = await api('/prompts');
+    }
+    renderPrompts();
+  }
+  if (tab === 'rules') {
+    if (!rulesData || !rulesData.length) {
+      rulesData = await api('/rules');
+    }
+    renderRules();
+  }
+  if (tab === 'actions') loadActions();
+  if (tab === 'listeners') loadListeners();
+  if (tab === 'projects') renderProjectsConfig();
+  if (tab === 'general') {
+    const [settings, models, envData] = await Promise.all([api('/settings'), api('/models'), api('/env')]);
+    document.getElementById('sw-max-workers').value = settings.max_workers;
+    document.getElementById('sw-coalesce').value = settings.coalesce_window || '15';
+    document.getElementById('sw-poll').value = settings.poll_interval || '30';
+    const ghPortEl = document.getElementById('sw-gh-port');
+    if (ghPortEl) ghPortEl.textContent = location.hostname + ':8646';
+    const gwStatus = document.getElementById('sw-gw-status');
+    if (gwStatus) gwStatus.innerHTML = settings.paused
+      ? '<span style="color:var(--red)">Paused</span>'
+      : '<span style="color:var(--green)">Active (embedded)</span>';
+    renderModels(models);
+    document.getElementById('env-editor').value = envData.content || '';
+  }
+}
+
+async function loadSettings() {
+  [rulesData, promptsData, modelsData] = await Promise.all([api('/rules'), api('/prompts'), api('/models')]);
+  loadSettingsTab(activeSettingsTab);
+}
+
+function renderPrompts() {
+  document.getElementById('sp-system').value = promptsData.system || '';
+  const el = document.getElementById('prompt-templates');
+  el.innerHTML = PROMPT_KEYS.map(({key, label, desc}) => `
+    <div class="prompt-template">
+      <label>${label} <code>${key}</code> <span style="font-weight:400;color:var(--fg3)">— ${desc}</span></label>
+      <textarea rows="3" oninput="promptsData['${key}']=this.value">${escHtml(promptsData[key]||'')}</textarea>
+    </div>
+  `).join('');
+}
+
+async function savePrompts() {
+  promptsData.system = document.getElementById('sp-system').value;
+  await api('/prompts', { method: 'POST', body: promptsData });
+  showToast('Prompts saved', 'green');
+}
+
+// --- Action Definitions ---
+let actionsData = [];
+
+function updateActionBadgeStyles() {
+  let css = '';
+  for (const action of actionsData) {
+    if (action.color) css += `.type-badge.${action.id} { background: ${action.color}33; color: ${action.color}; }\n`;
+  }
+  let el = document.getElementById('action-badge-styles');
+  if (!el) { el = document.createElement('style'); el.id = 'action-badge-styles'; document.head.appendChild(el); }
+  el.textContent = css;
+}
+
+async function loadActions() {
+  actionsData = await api('/actions');
+  updateActionBadgeStyles();
+  if (document.getElementById('stab-actions')?.classList.contains('active')) renderActions();
+}
+
+function renderActions() {
+  const el = document.getElementById('actions-list');
+  if (!actionsData.length) {
+    el.innerHTML = '<div style="color:var(--fg3);font-size:.82rem">No actions defined yet.</div>';
+    return;
+  }
+  el.innerHTML = actionsData.map(a => {
+    const color = a.color || '#666';
+    const model = a.model ? a.model.replace('claude-','') : '(default)';
+    return `<div class="action-card" style="border-left-color:${color}">
+      <div class="action-card-header">
+        <span class="action-color" style="background:${color}"></span>
+        <span class="action-label">${escHtml(a.label || a.id)}</span>
+        <span class="action-id">${escHtml(a.id)}</span>
+        <span style="font-size:.7rem;color:var(--fg3)">priority ${a.priority || '—'}</span>
+      </div>
+      <div class="action-card-meta">
+        <span>Model: <strong>${model}</strong></span>
+        <span>Turns: <strong>${a.max_turns || '—'}</strong></span>
+        <span>Effort: <strong>${a.effort || '—'}</strong></span>
+        ${a.allow_merge ? '<span style="color:var(--green)">merge allowed</span>' : ''}
+      </div>
+      <div class="action-card-prompt">${escHtml((a.prompt || '').slice(0, 120))}${(a.prompt || '').length > 120 ? '...' : ''}</div>
+      <div class="action-card-footer">
+        <button onclick="openActionEditor('${a.id}')">Edit</button>
+        <button class="del" onclick="deleteAction('${a.id}')">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function openActionEditor(actionId) {
+  if (!modelsData.length) modelsData = await api('/models');
+  const modal = document.getElementById('action-editor-modal');
+  const title = document.getElementById('action-editor-title');
+  const body = document.getElementById('action-editor-body');
+  const action = actionId ? actionsData.find(a => a.id === actionId) : null;
+  const isNew = !action;
+  title.textContent = isNew ? 'New Action' : `Edit: ${action.label || action.id}`;
+
+  const models = (modelsData || []).filter(m => m.enabled);
+  const modelOpts = `<option value="">(default)</option>` +
+    models.map(m => `<option value="${escHtml(m.id)}"${(action?.model||'')===m.id?' selected':''}>${escHtml(m.label || m.id)}</option>`).join('');
+
+  const effortOpts = ['', 'low', 'medium', 'high', 'xhigh', 'max'].map(e =>
+    `<option value="${e}"${(action?.effort||'')===e?' selected':''}>${e || '(default)'}</option>`
+  ).join('');
+
+  body.innerHTML = `
+    <div class="action-editor-row">
+      <label title="Unique identifier used as the job type. Lowercase, no spaces. Cannot be changed after creation.">ID</label>
+      <input id="ae-id" value="${escHtml(action?.id || '')}" ${isNew ? '' : 'readonly style="opacity:.6"'} placeholder="lowercase-no-spaces">
+    </div>
+    <div class="action-editor-row">
+      <label title="Display name shown in the UI badges and dropdowns.">Label</label>
+      <input id="ae-label" value="${escHtml(action?.label || '')}" placeholder="Human-readable name">
+    </div>
+    <div class="action-editor-row">
+      <label title="Badge color for this action type throughout the UI.">Color</label>
+      <div style="display:flex;align-items:center;gap:.5rem">
+        <input type="color" id="ae-color" value="${action?.color || '#7c3aed'}" style="width:40px;height:30px;border:1px solid var(--bg3);border-radius:4px;padding:2px;cursor:pointer;background:var(--bg)"
+          oninput="document.getElementById('ae-color-hex').textContent=this.value;document.getElementById('ae-color-swatch').style.background=this.value">
+        <span id="ae-color-swatch" style="width:24px;height:24px;border-radius:4px;background:${action?.color || '#7c3aed'}"></span>
+        <span id="ae-color-hex" style="font-size:.72rem;font-family:monospace;color:var(--fg3)">${action?.color || '#7c3aed'}</span>
+      </div>
+    </div>
+    <div class="action-editor-row" style="align-items:flex-start">
+      <label style="margin-top:.35rem" title="Template sent to Claude when this action runs. Variables: {repo} = owner/name, {pr} = PR number, {branch} = head branch, {signal} = triggering signal name.">Prompt</label>
+      <textarea id="ae-prompt" rows="5" placeholder="Template with {repo}, {pr}, {branch}, {signal}">${escHtml(action?.prompt || '')}</textarea>
+    </div>
+    <div class="action-editor-row">
+      <label title="Claude model to use. Precedence: listener rule override > action default > system default.">Model</label>
+      <select id="ae-model">${modelOpts}</select>
+    </div>
+    <div class="action-editor-row">
+      <label title="Maximum conversation turns before the session stops. Can be overridden per-listener rule.">Max turns</label>
+      <input type="number" id="ae-turns" min="1" max="200" value="${action?.max_turns || 30}">
+    </div>
+    <div class="action-editor-row">
+      <label title="Reasoning effort level. Can be overridden per-listener rule. Empty uses the model default.">Effort</label>
+      <select id="ae-effort">${effortOpts}</select>
+    </div>
+    <div class="action-editor-row">
+      <label title="Job queue priority (1 = highest, runs first). Lower numbers are dispatched before higher ones when multiple jobs are queued.">Priority</label>
+      <input type="number" id="ae-priority" min="1" max="10" value="${action?.priority || 5}">
+      <span style="font-size:.68rem;color:var(--fg3)">1 = highest</span>
+    </div>
+    <div class="action-editor-row">
+      <label title="When checked, the system prompt authorizes Claude to run gh pr merge. Leave unchecked for read-only or push-only actions.">Allow merge</label>
+      <input type="checkbox" id="ae-merge" ${action?.allow_merge ? 'checked' : ''} style="flex:0;width:auto">
+      <span style="font-size:.72rem;color:var(--fg3)">System prompt allows this action to merge PRs</span>
+    </div>
+    <p style="font-size:.68rem;color:var(--fg3);margin-top:.5rem">Prompt variables: <code>{repo}</code> <code>{pr}</code> <code>{branch}</code> <code>{signal}</code></p>
+  `;
+  modal.dataset.editId = actionId || '';
+  modal.classList.add('open');
+}
+
+async function saveAction() {
+  const modal = document.getElementById('action-editor-modal');
+  const editId = modal.dataset.editId;
+  const id = document.getElementById('ae-id').value.trim().toLowerCase().replace(/\s+/g, '-');
+  if (!id) { showToast('ID is required', 'red'); return; }
+
+  const action = {
+    id,
+    label: document.getElementById('ae-label').value.trim() || id,
+    color: document.getElementById('ae-color').value,
+    prompt: document.getElementById('ae-prompt').value,
+    model: document.getElementById('ae-model').value,
+    max_turns: parseInt(document.getElementById('ae-turns').value) || 30,
+    effort: document.getElementById('ae-effort').value,
+    priority: parseInt(document.getElementById('ae-priority').value) || 5,
+    allow_merge: document.getElementById('ae-merge').checked,
+  };
+
+  if (editId) {
+    const idx = actionsData.findIndex(a => a.id === editId);
+    if (idx >= 0) actionsData[idx] = action;
+  } else {
+    if (actionsData.some(a => a.id === id)) { showToast('Action ID already exists', 'red'); return; }
+    actionsData.push(action);
+  }
+
+  await api('/actions', { method: 'POST', body: actionsData });
+  updateActionBadgeStyles();
+  renderActions();
+  modal.classList.remove('open');
+  showToast('Action saved', 'green');
+}
+
+async function deleteAction(id) {
+  if (!confirm(`Delete action "${id}"?`)) return;
+  actionsData = actionsData.filter(a => a.id !== id);
+  await api('/actions', { method: 'POST', body: actionsData });
+  updateActionBadgeStyles();
+  renderActions();
+  showToast('Action deleted', 'green');
+}
+
+// --- Dispatch Rules / Listeners ---
+let dispatchRulesData = [];
+let projectPauseData = {};
+let _editingRuleId = null;
+let _ruleEditorJsonMode = false;
+
+const ALL_SIGNALS = ['OPENED','PUSHED','CI_GREEN','CI_FAILED','REVIEW_REQUESTED','CHANGES_REQUESTED','NEW_COMMENTS','APPROVED','LABELED','MERGED','CLOSED'];
+const SIGNAL_TOOLTIPS = {
+  OPENED: 'PR was opened or reopened',
+  PUSHED: 'New commits pushed to the PR branch',
+  CI_GREEN: 'All CI checks passed',
+  CI_FAILED: 'A CI check failed',
+  REVIEW_REQUESTED: 'Review was requested from the bot user',
+  CHANGES_REQUESTED: 'A reviewer requested changes',
+  NEW_COMMENTS: 'New comments posted (excluding bot comments)',
+  APPROVED: 'PR was approved by a reviewer',
+  LABELED: 'A label was added or removed',
+  MERGED: 'PR was merged',
+  CLOSED: 'PR was closed without merge',
+};
+const ALL_ACTIONS = ['review','babysit','merge','backport','fix','triage','manual'];
+const CONDITION_FIELDS = [
+  {value:'author',label:'author',type:'string'},
+  {value:'draft',label:'draft',type:'boolean'},
+  {value:'ci',label:'ci',type:'string'},
+  {value:'labels.name',label:'labels.name',type:'array_path'},
+  {value:'reviews.state',label:'reviews.state',type:'array_path'},
+  {value:'additions',label:'additions',type:'number'},
+  {value:'deletions',label:'deletions',type:'number'},
+  {value:'changed_files',label:'changed_files',type:'number'},
+  {value:'unresolved_threads',label:'unresolved_threads',type:'array'},
+  {value:'head_ref',label:'head_ref',type:'string'},
+  {value:'base_ref',label:'base_ref',type:'string'},
+  {value:'mergeable',label:'mergeable',type:'string'},
+  {value:'body',label:'body',type:'string'},
+];
+
+function getFieldType(field) {
+  const f = CONDITION_FIELDS.find(c => c.value === field);
+  return f ? f.type : 'string';
+}
+
+function getOpsForType(type) {
+  switch(type) {
+    case 'string': return ['eq','neq','in','not_in','matches'];
+    case 'boolean': return ['eq'];
+    case 'number': return ['eq','gt','lt'];
+    case 'array_path': return ['contains','not_contains'];
+    case 'array': return ['count_eq','count_gt','count_lt'];
+    default: return ['eq','neq','in','not_in'];
+  }
+}
+
+async function loadListeners() {
+  [dispatchRulesData, gwData] = await Promise.all([
+    api('/dispatch-rules').catch(() => []),
+    api('/gateway').catch(() => ({})),
+  ]);
+  if (!Array.isArray(dispatchRulesData)) dispatchRulesData = [];
+  renderListeners();
+}
+
+function renderListeners() {
+  // Project pause toggles — derived from listener pause state
+  const pauseBar = document.getElementById('dispatch-pause-bar');
+  pauseBar.innerHTML = projectsData.map(p => {
+    const repos = p.repos || [];
+    const allPaused = repos.length > 0 && repos.every(r => _isRepoPaused(r));
+    const cls = allPaused ? 'paused' : 'active';
+    const projectBtn = `<button class="dispatch-pause-btn ${cls}" onclick="toggleProjectPause('${escHtml(p.name)}')">${escHtml(p.name)} ${allPaused ? '⏸' : '▶'}</button>`;
+    if (repos.length <= 1) return projectBtn;
+    const repoBtns = repos.map(r => {
+      const rPaused = _isRepoPaused(r);
+      const rCls = rPaused ? 'paused' : 'active';
+      const shortName = r.split('/').pop();
+      return `<button class="dispatch-pause-btn repo ${rCls}" onclick="toggleRepoPause('${escHtml(r)}')" title="${escHtml(r)}">${escHtml(shortName)} ${rPaused ? '⏸' : '▶'}</button>`;
+    }).join('');
+    return `<div class="dispatch-pause-group"><div class="group-header">${projectBtn}</div><div class="repo-btns">${repoBtns}</div></div>`;
+  }).join('');
+
+  // Rules list
+  const list = document.getElementById('dispatch-rules-list');
+  if (!dispatchRulesData.length) {
+    list.innerHTML = '<div style="color:var(--fg3);font-size:.82rem;padding:1rem 0">No dispatch rules configured. Click "+ Add Rule" to create one.</div>';
+    return;
+  }
+  list.innerHTML = dispatchRulesData.map(r => renderRuleCard(r)).join('');
+}
+
+function renderRuleCard(rule) {
+  const signalTags = ALL_SIGNALS.map(s => {
+    const active = (rule.signals || []).includes(s);
+    return `<span class="dispatch-signal-tag${active ? ' active' : ''}">${s}</span>`;
+  }).filter((_, i) => (rule.signals || []).includes(ALL_SIGNALS[i])).join('');
+
+  const condHtml = (rule.conditions || []).map(c => {
+    const val = Array.isArray(c.value) ? c.value.join(', ') : String(c.value);
+    return `<div class="dispatch-condition-row"><code>${escHtml(c.field)}</code> <span style="color:var(--accent)">${escHtml(c.op)}</span> <code>${escHtml(val)}</code></div>`;
+  }).join('');
+
+  const meta = [];
+  if (rule.cooldown_hours) meta.push(`Cooldown: ${rule.cooldown_hours}h`);
+  if (rule.dedup_field) meta.push(`Dedup: ${rule.dedup_field}`);
+  if (rule.model) meta.push(`Model: ${rule.model.replace('claude-','')}`);
+  if (rule.max_turns) meta.push(`Turns: ${rule.max_turns}`);
+  if (rule.effort) meta.push(`Effort: ${rule.effort}`);
+
+  return `<div class="dispatch-rule-card${rule.enabled === false ? ' disabled' : ''}">
+    <div class="dispatch-rule-header">
+      <input type="checkbox" ${rule.enabled !== false ? 'checked' : ''} onchange="toggleRuleEnabled('${rule.id}')" title="Enable/disable" style="accent-color:var(--accent)">
+      <span class="rule-name">${escHtml(rule.name || 'Untitled')}</span>
+      <span class="rule-meta">Project: <strong>${escHtml(rule.project || '*')}</strong></span>
+      <span class="type-badge ${rule.action||'review'}">${escHtml(rule.action || 'review')}</span>
+    </div>
+    <div class="dispatch-signals">${signalTags}</div>
+    ${condHtml ? `<div class="dispatch-conditions">${condHtml}</div>` : ''}
+    <div class="dispatch-rule-footer">
+      <span>${meta.join(' · ')}</span>
+      <span class="rule-actions">
+        <button onclick="openRuleEditor('${rule.id}')">Edit</button>
+        <button onclick="duplicateRule('${rule.id}')">Dup</button>
+        <button class="del" onclick="deleteRule('${rule.id}')">Del</button>
+      </span>
+    </div>
+  </div>`;
+}
+
+async function toggleProjectPause(project) {
+  const p = projectsData.find(x => x.name === project);
+  if (!p || !p.repos) return;
+  // Determine new state: pause if any repo is active
+  const anyActive = p.repos.some(r => !_isRepoPaused(r));
+  const pause = anyActive;
+  await Promise.all(p.repos.map(r =>
+    api(pause ? '/watch/pause' : '/watch/resume', { method: 'POST', body: { repo: r, pr: 0, route: 'forgebot' } })
+  ));
+  await loadGateway();
+  showToast(`${project}: ${pause ? 'paused' : 'active'}`, pause ? 'orange' : 'green');
+}
+
+async function toggleRepoPause(repo) {
+  const pause = !_isRepoPaused(repo);
+  await api(pause ? '/watch/pause' : '/watch/resume', { method: 'POST', body: { repo, pr: 0, route: 'forgebot' } });
+  await loadGateway();
+  const shortName = repo.split('/').pop();
+  showToast(`${shortName}: ${pause ? 'paused' : 'active'}`, pause ? 'orange' : 'green');
+}
+
+function _isRepoPaused(repo) {
+  const w = (gwData?.watches || []).find(x => x.repo === repo && x.pr === 0 && x.route === 'forgebot');
+  return w ? !!w.paused : false;
+}
+
+async function toggleRuleEnabled(id) {
+  const rule = dispatchRulesData.find(r => r.id === id);
+  if (rule) {
+    rule.enabled = !(rule.enabled !== false);
+    await api('/dispatch-rules', { method: 'POST', body: dispatchRulesData });
+    renderListeners();
+  }
+}
+
+function openRuleEditor(ruleId) {
+  _ruleEditorJsonMode = false;
+  let rule;
+  if (ruleId) {
+    rule = dispatchRulesData.find(r => r.id === ruleId);
+    if (!rule) return;
+    rule = JSON.parse(JSON.stringify(rule));
+    _editingRuleId = ruleId;
+    document.getElementById('rule-editor-title').textContent = 'Edit Rule';
+  } else {
+    rule = {
+      id: crypto.randomUUID(),
+      name: '',
+      project: '*',
+      signals: ['OPENED'],
+      action: 'review',
+      conditions: [],
+      cooldown_hours: 4,
+      dedup_field: 'head_sha',
+      model: '',
+      max_turns: 0,
+      effort: '',
+      enabled: true,
+    };
+    _editingRuleId = null;
+    document.getElementById('rule-editor-title').textContent = 'New Rule';
+  }
+  _renderRuleEditorBody(rule);
+  document.getElementById('rule-editor-overlay').classList.add('open');
+}
+
+function closeRuleEditor() {
+  document.getElementById('rule-editor-overlay').classList.remove('open');
+}
+
+function _renderRuleEditorBody(rule) {
+  const body = document.getElementById('rule-editor-body');
+  body.dataset.rule = JSON.stringify(rule);
+
+  if (_ruleEditorJsonMode) {
+    body.innerHTML = `
+      <div style="display:flex;justify-content:flex-end"><button class="btn-save" onclick="_toggleRuleJsonMode()" style="font-size:.7rem;padding:2px 8px">Visual</button></div>
+      <textarea class="rule-json-editor" id="rule-json-editor">${escHtml(JSON.stringify(rule, null, 2))}</textarea>
+    `;
+    return;
+  }
+
+  const projectOpts = `<option value="*"${rule.project==='*'?' selected':''}>* (all)</option>` +
+    projectsData.map(p => `<option value="${escHtml(p.name)}"${rule.project===p.name?' selected':''}>${escHtml(p.name)}</option>`).join('');
+
+  const actionOpts = (actionsData.length ? actionsData : ALL_ACTIONS.map(a => ({id: a, label: a}))).map(a => {
+    const id = a.id || a; const label = a.label || a;
+    return `<option value="${id}"${rule.action===id?' selected':''}>${label} (${id})</option>`;
+  }).join('');
+
+  const signalChecks = ALL_SIGNALS.map(s =>
+    `<label title="${SIGNAL_TOOLTIPS[s]||s}"><input type="checkbox" value="${s}" ${(rule.signals||[]).includes(s)?'checked':''}>${s}</label>`
+  ).join('');
+
+  const condRows = (rule.conditions || []).map((c, i) => _renderConditionRow(c, i)).join('');
+
+  const effortOpts = ['','low','medium','high','xhigh','max'].map(e =>
+    `<option value="${e}"${(rule.effort||'')===e?' selected':''}>${e || '(default)'}</option>`
+  ).join('');
+
+  const dedupOpts = ['','head_sha'].map(d =>
+    `<option value="${d}"${(rule.dedup_field||'')===d?' selected':''}>${d || '(none)'}</option>`
+  ).join('');
+
+  body.innerHTML = `
+    <div style="display:flex;justify-content:flex-end"><button class="btn-save" onclick="_toggleRuleJsonMode()" style="font-size:.7rem;padding:2px 8px">JSON</button></div>
+    <div class="rule-editor-row">
+      <label title="Human-readable name for this rule, shown in the listeners list.">Name</label>
+      <input id="re-name" value="${escHtml(rule.name||'')}" placeholder="e.g. Review new PRs">
+    </div>
+    <div class="rule-editor-row">
+      <label title="Which project this rule applies to. Use * to match all projects.">Project</label>
+      <select id="re-project">${projectOpts}</select>
+      <label style="min-width:auto;margin-left:.5rem" title="The action to execute when this rule triggers. Model/turns/effort from the action are used unless overridden below.">Action</label>
+      <select id="re-action">${actionOpts}</select>
+    </div>
+    <div>
+      <label style="font-size:.78rem;color:var(--fg2);font-weight:600;display:block;margin-bottom:.3rem" title="GitHub webhook signals that trigger this rule. The rule fires when any checked signal is received.">Signals</label>
+      <div class="rule-editor-signals" id="re-signals">${signalChecks}</div>
+    </div>
+    <div>
+      <div style="display:flex;gap:1rem;font-size:.78rem;color:var(--fg2);font-weight:600;margin-bottom:.3rem">
+        <span title="PR data field to check. Dot paths like labels.name access nested arrays." style="min-width:120px">Field</span>
+        <span title="Comparison operator. Available operators depend on the field type." style="min-width:80px">Operator</span>
+        <span title="Expected value. For in/not_in, use comma-separated values.">Value</span>
+      </div>
+      <div class="rule-cond-list" id="re-conditions">${condRows}</div>
+      <button onclick="_addConditionRow()" style="font-size:.72rem;padding:2px 8px;margin-top:.3rem;border:1px solid var(--bg3);background:var(--bg);color:var(--fg2);border-radius:3px;cursor:pointer">+ Add condition</button>
+    </div>
+    <div class="rule-editor-row">
+      <label title="Minimum hours between dispatching the same action for the same PR. Prevents duplicate work. 0 = no cooldown.">Cooldown</label>
+      <input id="re-cooldown" type="number" value="${rule.cooldown_hours||0}" style="width:60px" min="0"> <span style="font-size:.75rem;color:var(--fg3)">hours</span>
+      <label style="min-width:auto;margin-left:.5rem" title="Skip dispatch if this PR field hasn't changed since the last job. Typically head_sha to avoid re-reviewing unchanged code. Empty = no dedup.">Dedup</label>
+      <select id="re-dedup">${dedupOpts}</select>
+    </div>
+    <div class="rule-editor-row">
+      <label title="Override the action's default model for this rule. Precedence: listener rule override > action default > system default.">Model</label>
+      <input id="re-model" value="${escHtml(rule.model||'')}" placeholder="(use action default)" style="width:180px">
+      <label style="min-width:auto;margin-left:.5rem" title="Override the action's default max turns. 0 = use action default.">Turns</label>
+      <input id="re-turns" type="number" value="${rule.max_turns||0}" style="width:60px" min="0">
+      <label style="min-width:auto;margin-left:.5rem" title="Override the action's default effort. Empty = use action default.">Effort</label>
+      <select id="re-effort">${effortOpts}</select>
+    </div>
+    <div class="rule-editor-row">
+      <label>Enabled</label>
+      <input id="re-enabled" type="checkbox" ${rule.enabled!==false?'checked':''} style="accent-color:var(--accent)">
+    </div>
+  `;
+}
+
+function _renderConditionRow(cond, idx) {
+  const fieldOpts = CONDITION_FIELDS.map(f =>
+    `<option value="${f.value}"${cond.field===f.value?' selected':''}>${f.label}</option>`
+  ).join('');
+
+  const ftype = getFieldType(cond.field);
+  const ops = getOpsForType(ftype);
+  const opOpts = ops.map(o => `<option value="${o}"${cond.op===o?' selected':''}>${o}</option>`).join('');
+
+  const val = Array.isArray(cond.value) ? cond.value.join(', ') : String(cond.value ?? '');
+
+  return `<div class="rule-cond-item" data-idx="${idx}">
+    <select onchange="_condFieldChanged(${idx},this.value)">${fieldOpts}</select>
+    <select class="cond-op">${opOpts}</select>
+    <input class="cond-val" value="${escHtml(val)}" placeholder="value (comma-separated for lists)">
+    <button class="cond-remove" onclick="_removeConditionRow(${idx})">×</button>
+  </div>`;
+}
+
+function _condFieldChanged(idx, field) {
+  const row = document.querySelector(`.rule-cond-item[data-idx="${idx}"]`);
+  if (!row) return;
+  const ftype = getFieldType(field);
+  const ops = getOpsForType(ftype);
+  const opSel = row.querySelector('.cond-op');
+  opSel.innerHTML = ops.map(o => `<option value="${o}">${o}</option>`).join('');
+}
+
+function _addConditionRow() {
+  const list = document.getElementById('re-conditions');
+  const idx = list.children.length;
+  const cond = {field: 'author', op: 'eq', value: ''};
+  list.insertAdjacentHTML('beforeend', _renderConditionRow(cond, idx));
+}
+
+function _removeConditionRow(idx) {
+  const row = document.querySelector(`.rule-cond-item[data-idx="${idx}"]`);
+  if (row) row.remove();
+}
+
+function _toggleRuleJsonMode() {
+  const body = document.getElementById('rule-editor-body');
+  const overlay = document.getElementById('rule-editor-overlay');
+  if (_ruleEditorJsonMode) {
+    try {
+      const rule = JSON.parse(document.getElementById('rule-json-editor').value);
+      _ruleEditorJsonMode = false;
+      overlay.classList.remove('json-mode');
+      _renderRuleEditorBody(rule);
+    } catch(e) {
+      showToast('Invalid JSON: ' + e.message, 'red');
+    }
+  } else {
+    const rule = _collectRuleFromForm();
+    _ruleEditorJsonMode = true;
+    overlay.classList.add('json-mode');
+    _renderRuleEditorBody(rule);
+  }
+}
+
+function _collectRuleFromForm() {
+  const body = document.getElementById('rule-editor-body');
+  const base = JSON.parse(body.dataset.rule);
+
+  const signals = [];
+  document.querySelectorAll('#re-signals input:checked').forEach(cb => signals.push(cb.value));
+
+  const conditions = [];
+  document.querySelectorAll('.rule-cond-item').forEach(row => {
+    const field = row.querySelector('select:first-child').value;
+    const op = row.querySelector('.cond-op').value;
+    let rawVal = row.querySelector('.cond-val').value.trim();
+    const ftype = getFieldType(field);
+
+    let value;
+    if (['in','not_in'].includes(op) || ftype === 'array_path') {
+      value = rawVal.split(',').map(v => v.trim()).filter(Boolean);
+    } else if (ftype === 'boolean') {
+      value = rawVal === 'true' || rawVal === '1';
+    } else if (ftype === 'number' || ['count_eq','count_gt','count_lt','gt','lt'].includes(op)) {
+      value = parseInt(rawVal, 10) || 0;
+    } else {
+      value = rawVal;
+    }
+    conditions.push({field, op, value});
+  });
+
+  return {
+    id: base.id,
+    name: document.getElementById('re-name')?.value || '',
+    project: document.getElementById('re-project')?.value || '*',
+    signals,
+    action: document.getElementById('re-action')?.value || 'review',
+    conditions,
+    cooldown_hours: parseInt(document.getElementById('re-cooldown')?.value, 10) || 0,
+    dedup_field: document.getElementById('re-dedup')?.value || '',
+    model: document.getElementById('re-model')?.value || '',
+    max_turns: parseInt(document.getElementById('re-turns')?.value, 10) || 0,
+    effort: document.getElementById('re-effort')?.value || '',
+    enabled: document.getElementById('re-enabled')?.checked !== false,
+  };
+}
+
+async function saveRule() {
+  let rule;
+  if (_ruleEditorJsonMode) {
+    try {
+      rule = JSON.parse(document.getElementById('rule-json-editor').value);
+    } catch(e) {
+      showToast('Invalid JSON: ' + e.message, 'red');
+      return;
+    }
+  } else {
+    rule = _collectRuleFromForm();
+  }
+  if (!rule.id) rule.id = crypto.randomUUID();
+
+  if (_editingRuleId) {
+    const idx = dispatchRulesData.findIndex(r => r.id === _editingRuleId);
+    if (idx >= 0) dispatchRulesData[idx] = rule;
+    else dispatchRulesData.push(rule);
+  } else {
+    dispatchRulesData.push(rule);
+  }
+
+  await api('/dispatch-rules', { method: 'POST', body: dispatchRulesData });
+  closeRuleEditor();
+  renderListeners();
+  showToast('Rule saved', 'green');
+}
+
+async function deleteRule(id) {
+  if (!confirm('Delete this dispatch rule?')) return;
+  dispatchRulesData = dispatchRulesData.filter(r => r.id !== id);
+  await api('/dispatch-rules', { method: 'POST', body: dispatchRulesData });
+  renderListeners();
+  showToast('Rule deleted', 'green');
+}
+
+function duplicateRule(id) {
+  const rule = dispatchRulesData.find(r => r.id === id);
+  if (!rule) return;
+  const dup = JSON.parse(JSON.stringify(rule));
+  dup.id = crypto.randomUUID();
+  dup.name = (dup.name || 'Rule') + ' (copy)';
+  dispatchRulesData.push(dup);
+  api('/dispatch-rules', { method: 'POST', body: dispatchRulesData }).then(() => {
+    renderListeners();
+    showToast('Rule duplicated', 'green');
+  });
+}
+
+function renderRules() {
+  const body = document.getElementById('rules-body');
+  if (!body) return;
+  const inputStyle = 'background:var(--bg);color:var(--fg);border:1px solid var(--bg3);border-radius:3px;padding:3px 6px';
+  body.innerHTML = rulesData.map((r, i) => `<tr>
+    <td><input value="${escHtml(r.project||'*')}" onchange="rulesData[${i}].project=this.value" style="${inputStyle};width:120px"></td>
+    <td><select onchange="rulesData[${i}].type=this.value" style="${inputStyle}">
+      ${['*','review','triage','fix','babysit','backport','merge','manual','cron'].map(t => `<option${r.type===t?' selected':''}>${t}</option>`).join('')}
+    </select></td>
+    <td><select onchange="rulesData[${i}].model=this.value" style="${inputStyle}">
+      ${['',  ...modelsData.filter(m=>m.enabled).map(m=>m.id)].map(m => `<option value="${m}"${r.model===m?' selected':''}>${m||'(default)'}</option>`).join('')}
+    </select></td>
+    <td><select onchange="rulesData[${i}].effort=this.value" style="${inputStyle}">
+      ${['','low','medium','high','xhigh','max'].map(e => `<option value="${e}"${(r.effort||'')===e?' selected':''}>${e||'(default)'}</option>`).join('')}
+    </select></td>
+    <td><input type="number" value="${r.max_turns||50}" onchange="rulesData[${i}].max_turns=+this.value" style="${inputStyle};width:70px"></td>
+    <td style="white-space:nowrap">
+      <button onclick="moveRule(${i},-1)" ${i===0?'disabled':''} style="background:var(--bg3);color:var(--fg);border:none;border-radius:3px;padding:3px 6px;cursor:pointer" title="Move up">&uarr;</button>
+      <button onclick="moveRule(${i},1)" ${i===rulesData.length-1?'disabled':''} style="background:var(--bg3);color:var(--fg);border:none;border-radius:3px;padding:3px 6px;cursor:pointer" title="Move down">&darr;</button>
+      <button onclick="rulesData.splice(${i},1);renderRules()" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem" title="Delete rule">&#10005;</button>
+    </td>
+  </tr>`).join('');
+}
+function moveRule(i, dir) {
+  const j = i + dir;
+  if (j < 0 || j >= rulesData.length) return;
+  [rulesData[i], rulesData[j]] = [rulesData[j], rulesData[i]];
+  renderRules();
+}
+function addRule() {
+  rulesData.push({project:'*', type:'*', model:'claude-opus-4-6', effort:'high', max_turns:30});
+  renderRules();
+}
+async function saveRules() {
+  await api('/rules', { method: 'POST', body: rulesData });
+  showToast('Rules saved', 'green');
+}
+
+let projectsConfigData = [];
+
+function renderProjectsConfig() {
+  const el = document.getElementById('projects-config');
+  if (!el) return;
+  projectsConfigData = projectsData.map(p => ({name: p.name, repos: [...(p.repos||[])]}));
+  _renderProjectsConfigInner();
+}
+
+function _renderProjectsConfigInner() {
+  const el = document.getElementById('projects-config');
+  const inputStyle = 'background:var(--bg);color:var(--fg);border:1px solid var(--bg3);border-radius:3px;padding:3px 6px;font-size:.78rem';
+  el.innerHTML = projectsConfigData.map((p, i) => `
+    <div style="margin-bottom:.75rem;padding:.6rem;background:var(--bg);border:1px solid var(--bg3);border-radius:var(--radius)">
+      <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.4rem">
+        <input value="${escHtml(p.name)}" onchange="projectsConfigData[${i}].name=this.value" style="${inputStyle};font-weight:700;width:120px">
+        <span style="font-size:.72rem;color:var(--fg3)">${p.repos.length} repos</span>
+        <button onclick="projectsConfigData.splice(${i},1);_renderProjectsConfigInner()" style="margin-left:auto;background:var(--red);color:#fff;border:none;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:.78rem" title="Remove project">&#10005;</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.4rem">
+        ${p.repos.map((r, j) => `<span style="display:inline-flex;align-items:center;gap:.25rem;background:var(--bg2);border:1px solid var(--bg3);border-radius:3px;padding:2px 6px;font-size:.75rem">
+          <code>${escHtml(r)}</code>
+          <button onclick="projectsConfigData[${i}].repos.splice(${j},1);_renderProjectsConfigInner()" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:.8rem;padding:0">×</button>
+        </span>`).join('')}
+      </div>
+      <div style="display:flex;gap:.3rem">
+        <input id="new-repo-${i}" placeholder="owner/repo" style="${inputStyle};width:200px"
+          onkeydown="if(event.key==='Enter'){addRepoToProject(${i})}">
+        <button onclick="addRepoToProject(${i})" style="background:var(--bg3);color:var(--fg);border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.75rem">+ Add repo</button>
+      </div>
+    </div>
+  `).join('') +
+  `<button onclick="projectsConfigData.push({name:'new-project',repos:[]});_renderProjectsConfigInner()" style="background:var(--bg3);color:var(--fg);border:none;border-radius:var(--radius);padding:.4rem .8rem;cursor:pointer;font-size:.78rem;font-weight:600">+ Add project</button>`;
+}
+
+function addRepoToProject(i) {
+  const input = document.getElementById('new-repo-' + i);
+  const val = input.value.trim();
+  if (val && val.includes('/')) {
+    projectsConfigData[i].repos.push(val);
+    input.value = '';
+    _renderProjectsConfigInner();
+  }
+}
+
+async function saveProjectsConfig() {
+  await api('/projects', { method: 'POST', body: projectsConfigData });
+  showToast('Projects saved — reload to refresh PR data', 'green');
+  loadProjects();
+}
+
+// --- Notifications ---
+function initNotifications() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+  if (notifSource) { notifSource.close(); notifSource = null; }
+  notifSource = new EventSource('/api/notifications');
+  notifSource.onmessage = (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      if (msg.event === 'notification') handleNotification(msg.data);
+      if (msg.event === 'reload') location.reload();
+    } catch {}
+  };
+  notifSource.onerror = () => {
+    // Server went away (restart) — poll until it's back, then reload
+    notifSource.close();
+    const poll = setInterval(() => {
+      fetch('/health').then(r => { if (r.ok) { clearInterval(poll); location.reload(); } }).catch(() => {});
+    }, 1500);
+  };
+}
+
+function handleNotification(data) {
+  const activePane = document.querySelector('.main-tab.active')?.dataset?.pane;
+
+  if (data.type === 'session_finished') {
+    const status = data.status === 'done' ? 'completed' : data.status === 'budget' ? 'ran out of turns' : data.status;
+    const cost = data.cost_usd ? ` ($${data.cost_usd.toFixed(2)})` : '';
+    const msg = `Session ${data.session_id} ${status}${cost}`;
+    showToast(msg, data.status === 'done' ? 'green' : data.status === 'budget' ? 'purple' : 'red');
+    if (document.hidden && Notification.permission === 'granted') {
+      new Notification('ForgeBot', { body: msg, icon: '⚒️' });
+    }
+    loadSessions();
+    loadJobs();
+    updateHeaderStats();
+  }
+
+  if (data.type === 'job_enqueued' || data.type === 'job_started' || data.type === 'job_cancelled') {
+    loadJobs();
+    updateHeaderStats();
+  }
+
+  if (data.type === 'prs_updated') {
+    if (activePane === 'projects') loadProjects();
+  }
+
+  if (data.type === 'cron_finished') {
+    if (activePane === 'crons') loadCrons();
+  }
+
+  if (data.type === 'triage_updated') {
+    if (activePane === 'triage') loadTriageState();
+  }
+
+  if (data.type === 'history_updated') {
+    if (activePane === 'gateway') loadGwHistory();
+  }
+}
+
+function showToast(message, color = 'accent') {
+  const container = document.getElementById('toast-container');
+  const toast = document.createElement('div');
+  const colorMap = {green:'var(--green)', red:'var(--red)', purple:'var(--purple)', orange:'var(--orange)', yellow:'var(--yellow)'};
+  const bg = colorMap[color] || 'var(--accent)';
+  toast.style.cssText = `background:${bg};color:#0f172a;padding:.6rem 1rem;border-radius:var(--radius);font-size:.82rem;font-weight:600;animation:fadeIn .2s;max-width:350px`;
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => { toast.style.opacity = '0'; toast.style.transition = 'opacity .3s'; setTimeout(() => toast.remove(), 300); }, 5000);
+}
+
+// --- Models ---
+let modelsData = [];
+
+function renderModels(models) {
+  modelsData = models;
+  const el = document.getElementById('models-list');
+  if (!el) return;
+  const inputStyle = 'background:var(--bg);color:var(--fg);border:1px solid var(--bg3);border-radius:3px;padding:3px 6px;font-size:.78rem';
+  el.innerHTML = `<table class="jobs-table" style="margin-bottom:.5rem">
+    <thead><tr><th>Model ID</th><th>Label</th><th>Enabled</th><th></th></tr></thead>
+    <tbody>${models.map((m, i) => `<tr style="${m.enabled?'':'opacity:.5'}">
+      <td><input value="${escHtml(m.id)}" onchange="modelsData[${i}].id=this.value" style="${inputStyle};width:220px;font-family:monospace"></td>
+      <td><input value="${escHtml(m.label||'')}" onchange="modelsData[${i}].label=this.value" style="${inputStyle};width:120px"></td>
+      <td><input type="checkbox" ${m.enabled?'checked':''} onchange="modelsData[${i}].enabled=this.checked;renderModels(modelsData)"></td>
+      <td style="display:flex;gap:.25rem">
+        <button onclick="testModel('${escHtml(m.id)}',this)" style="background:var(--accent);color:#0f172a;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem">Test</button>
+        <button onclick="modelsData.splice(${i},1);renderModels(modelsData)" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem" title="Delete model">&#10005;</button>
+      </td>
+    </tr>`).join('')}</tbody>
+  </table>
+  <div style="display:flex;gap:.5rem">
+    <button onclick="modelsData.push({id:'',label:'',enabled:true});renderModels(modelsData)" style="padding:3px 10px;background:var(--bg3);color:var(--fg);border:none;border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600">+ Add</button>
+    <button onclick="saveModels()" style="padding:3px 10px;background:var(--accent);color:#0f172a;border:none;border-radius:4px;cursor:pointer;font-size:.75rem;font-weight:600">Save</button>
+  </div>`;
+}
+
+async function saveModels() {
+  await api('/models', { method: 'POST', body: modelsData });
+  showToast('Models saved', 'green');
+}
+
+async function testModel(modelId, btn) {
+  const orig = btn.textContent;
+  btn.textContent = '...';
+  btn.disabled = true;
+  const r = await api('/models/test', { method: 'POST', body: { model: modelId } });
+  btn.disabled = false;
+  if (r.ok) {
+    btn.textContent = 'OK';
+    btn.style.background = 'var(--green)';
+    showToast(modelId + ' — OK' + (r.cost_usd ? ` ($${r.cost_usd.toFixed(4)})` : ''), 'green');
+  } else {
+    btn.textContent = 'FAIL';
+    btn.style.background = 'var(--red)';
+    showToast(modelId + ' — ' + (r.error || 'failed'), 'red');
+  }
+  setTimeout(() => { btn.textContent = orig; btn.style.background = 'var(--accent)'; }, 3000);
+}
+
+async function saveGeneralSettings() {
+  await api('/settings', { method: 'POST', body: {
+    max_workers: +document.getElementById('sw-max-workers').value,
+    coalesce_window: +document.getElementById('sw-coalesce').value,
+    poll_interval: +document.getElementById('sw-poll').value,
+  }});
+  showToast('Settings saved', 'green');
+}
+
+async function saveEnv() {
+  await api('/env', { method: 'POST', body: {
+    content: document.getElementById('env-editor').value,
+  }});
+  showToast('.env saved — takes effect on next session', 'green');
+}
+
+// --- Crons ---
+let cronsData = [];
+async function loadCrons() {
+  const [crons, settings] = await Promise.all([api('/crons'), api('/settings')]);
+  cronsData = crons;
+  const enabled = crons.filter(c => c.enabled).length;
+  const hdr = document.getElementById('cron-header');
+  hdr.innerHTML = `
+    <div class="queue-stat"><div class="val" style="color:var(--accent)">${crons.length}</div><div class="lbl">Total</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--green)">${enabled}</div><div class="lbl">Active</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--orange)">${crons.length - enabled}</div><div class="lbl">Paused</div></div>
+    <button onclick="toggleGlobalPause()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:${settings.paused?'var(--green)':'var(--orange)'};color:#0f172a">${settings.paused?'&#9654; Resume':'&#9208; Pause All'}</button>
+  `;
+  const body = document.getElementById('cron-body');
+  body.innerHTML = crons.map((c, i) => {
+    const statusColor = c.last_status === 'done' ? 'var(--green)' : c.last_status === 'error' ? 'var(--red)' : c.last_status === 'running' ? 'var(--yellow)' : 'var(--fg3)';
+    const enabledStyle = c.enabled ? '' : 'opacity:.5';
+    const toggleLabel = c.enabled ? 'Pause' : 'Resume';
+    const toggleColor = c.enabled ? 'var(--orange)' : 'var(--green)';
+    const cmdDisplay = c.type === 'script'
+      ? `<code style="font-size:.72rem">${escHtml(c.command||'')}</code>`
+      : `<span style="font-size:.72rem">${escHtml((c.prompt||'').slice(0,60))}${(c.prompt||'').length>60?'...':''}</span>`;
+    return `<tr style="${enabledStyle}">
+      <td><strong><a href="#" onclick="editCron(${i});return false" style="color:var(--fg);text-decoration:none" title="Edit">${escHtml(c.name)}</a></strong></td>
+      <td><code style="font-size:.72rem">${escHtml(c.schedule)}</code></td>
+      <td><span class="type-badge ${c.type==='script'?'backport':'babysit'}">${c.type}</span></td>
+      <td>${cmdDisplay}</td>
+      <td><span style="color:${statusColor};font-weight:600">${c.last_status||'—'}</span>
+        ${c.running && c.pid ? `<span style="font-size:.65rem;color:var(--fg3)"> pid:${c.pid}</span>` : ''}
+        ${c.last_error?`<span style="font-size:.65rem;color:var(--red)" title="${escHtml(c.last_error)}"> ⚠</span>`:''}
+      </td>
+      <td>${c.last_run ? formatAge(c.last_run) : '—'}</td>
+      <td>${c.last_duration != null ? c.last_duration+'s' : '—'}</td>
+      <td style="display:flex;gap:.25rem;flex-wrap:nowrap">
+        ${c.running
+          ? `<button onclick="killCron('${escHtml(c.name)}')" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem" title="Kill running process">&#9209;</button>`
+          : `<button onclick="triggerCron('${escHtml(c.name)}')" style="background:var(--accent);color:#0f172a;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem" title="Run now">▶</button>`
+        }
+        <button onclick="showCronLogs('${escHtml(c.name)}')" style="background:var(--bg3);color:var(--fg);border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem" title="View logs">Logs</button>
+        <button onclick="toggleCron('${escHtml(c.name)}',${!c.enabled})" style="background:${toggleColor};color:#0f172a;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem">${toggleLabel}</button>
+        <button onclick="deleteCron('${escHtml(c.name)}')" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem">Del</button>
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--fg3);padding:2rem">No cron jobs configured</td></tr>';
+}
+
+let editingCron = null;
+
+function openCronModal(cron) {
+  editingCron = cron || null;
+  const nameEl = document.getElementById('cr-name');
+  if (cron) {
+    nameEl.value = cron.name;
+    nameEl.readOnly = false;
+    nameEl.style.opacity = '';
+    document.getElementById('cr-schedule').value = cron.schedule || '';
+    document.getElementById('cr-type').value = cron.type || 'script';
+    document.getElementById('cr-command').value = cron.command || '';
+    document.getElementById('cr-prompt').value = cron.prompt || '';
+    document.getElementById('cr-worktree').value = cron.worktree || '';
+    document.getElementById('cr-cmd-row').style.display = cron.type === 'script' ? '' : 'none';
+    document.getElementById('cr-prompt-row').style.display = cron.type === 'session' ? '' : 'none';
+  } else {
+    nameEl.readOnly = false;
+    nameEl.style.opacity = '';
+  }
+  document.getElementById('cron-modal').classList.add('open');
+}
+
+function closeCronModal() {
+  editingCron = null;
+  document.getElementById('cron-modal').classList.remove('open');
+  const nameEl = document.getElementById('cr-name');
+  nameEl.readOnly = false;
+  nameEl.style.opacity = '';
+  ['cr-name','cr-schedule','cr-command','cr-prompt','cr-worktree'].forEach(id => {
+    const el = document.getElementById(id); if(el) el.value = '';
+  });
+  document.getElementById('cr-type').value = 'script';
+  document.getElementById('cr-cmd-row').style.display = '';
+  document.getElementById('cr-prompt-row').style.display = 'none';
+}
+
+function editCron(idx) {
+  const c = cronsData[idx];
+  if (c) openCronModal(c);
+}
+
+async function saveCron() {
+  const body = {
+    name: document.getElementById('cr-name').value.trim(),
+    schedule: document.getElementById('cr-schedule').value.trim(),
+    type: document.getElementById('cr-type').value,
+    command: document.getElementById('cr-command').value.trim(),
+    prompt: document.getElementById('cr-prompt').value.trim(),
+    worktree: document.getElementById('cr-worktree').value.trim(),
+    enabled: true,
+  };
+  if (!body.name || !body.schedule) { showToast('Name and schedule required', 'red'); return; }
+  if (editingCron && editingCron.name !== body.name) {
+    body.rename_from = editingCron.name;
+  }
+  const r = await api('/crons', { method: 'POST', body });
+  if (r.ok) { closeCronModal(); showToast(r.message, 'green'); loadCrons(); }
+  else showToast(r.message || 'Failed', 'red');
+}
+
+async function triggerCron(name) {
+  const r = await api('/crons/trigger', { method: 'POST', body: { name } });
+  showToast(r.ok ? 'Triggered ' + name : (r.message||'Failed'), r.ok ? 'green' : 'red');
+  setTimeout(loadCrons, 1000);
+}
+
+async function killCron(name) {
+  if (!confirm('Kill running cron "' + name + '"?')) return;
+  const r = await api('/crons/kill', { method: 'POST', body: { name } });
+  showToast(r.ok ? r.message : (r.message||'Failed'), r.ok ? 'accent' : 'red');
+  setTimeout(loadCrons, 1000);
+}
+
+async function toggleCron(name, enabled) {
+  const r = await api('/crons/toggle', { method: 'POST', body: { name, enabled } });
+  if (r.ok) { showToast(r.message, 'green'); loadCrons(); }
+}
+
+async function deleteCron(name) {
+  if (!confirm('Delete cron job "' + name + '"?')) return;
+  const r = await api('/crons/delete', { method: 'POST', body: { name } });
+  if (r.ok) { showToast(r.message, 'accent'); loadCrons(); }
+}
+
+async function showCronLogs(name) {
+  const logs = await api('/crons/' + encodeURIComponent(name) + '/logs');
+  if (!logs.length) { showToast('No logs for ' + name, 'accent'); return; }
+  let html = `<div class="popup-overlay" style="position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:200;display:flex;align-items:center;justify-content:center" onclick="if(event.target===this)this.remove()">
+    <div style="background:var(--bg2);border:1px solid var(--bg3);border-radius:var(--radius);width:700px;max-width:90vw;max-height:80vh;display:flex;flex-direction:column">
+      <div style="padding:.75rem 1rem;border-bottom:1px solid var(--bg3);display:flex;justify-content:space-between;align-items:center">
+        <strong>${escHtml(name)} — Logs</strong>
+        <button onclick="this.closest('[style*=fixed]').remove()" style="background:var(--bg3);color:var(--fg);border:none;border-radius:3px;padding:3px 10px;cursor:pointer">Close</button>
+      </div>
+      <div style="flex:1;min-height:0;overflow-y:auto;padding:.5rem;border-bottom:1px solid var(--bg3)">
+        <div id="cron-log-list">${logs.map(l => {
+          const age = formatAge(l.ts);
+          const sizeK = (l.size / 1024).toFixed(1);
+          return `<div style="padding:.4rem .6rem;border-bottom:1px solid var(--bg3);display:flex;justify-content:space-between;align-items:center;cursor:pointer;font-size:.78rem" onclick="viewCronLog('${escHtml(l.path)}',this)">
+            <span><code>${escHtml(l.name)}</code></span>
+            <span style="color:var(--fg3)">${sizeK}K — ${age}</span>
+          </div>`;
+        }).join('')}</div>
+      </div>
+      <pre id="cron-log-content" style="display:none;flex:1;min-height:0;background:var(--bg);border:1px solid var(--bg3);border-radius:4px;padding:.6rem;font-size:.72rem;white-space:pre-wrap;overflow-y:auto;margin:.5rem"></pre>
+    </div>
+  </div>`;
+  document.body.insertAdjacentHTML('beforeend', html);
+}
+
+async function viewCronLog(path, el) {
+  const data = await api('/cron-log?path=' + encodeURIComponent(path));
+  if (data.content !== undefined) {
+    const pre = el.closest('[style*=fixed]').querySelector('#cron-log-content');
+    pre.textContent = data.content;
+    pre.style.display = 'block';
+  } else {
+    showToast('Log not found', 'red');
+  }
+}
+
+// --- Triage ---
+async function loadTriageState() {
+  const [state, globalSettings] = await Promise.all([
+    api('/state/jira'),
+    api('/settings'),
+  ]);
+  const triaged = state.triaged_issues || {};
+  const keys = Object.keys(triaged);
+  const empty = document.getElementById('triage-empty');
+  const table = document.getElementById('triage-table');
+
+  if (!keys.length) {
+    empty.style.display = '';
+    table.style.display = 'none';
+    document.getElementById('triage-verdicts').innerHTML = '';
+    document.getElementById('triage-header').innerHTML = '';
+    document.getElementById('triage-scan-age').textContent = '';
+    document.getElementById('triage-reconcile-age').textContent = '';
+    return;
+  }
+  empty.style.display = 'none';
+  table.style.display = '';
+
+  // Verdict counts
+  const counts = {};
+  let dispatched = 0, withPR = 0, staleCount = 0;
+  keys.forEach(k => {
+    const e = triaged[k];
+    const v = e.verdict || 'UNKNOWN';
+    counts[v] = (counts[v] || 0) + 1;
+    if (e.dispatched) dispatched++;
+    if (e.pr_url || e.resolved_pr) withPR++;
+    if (e.stale) staleCount++;
+  });
+  const vcols = {ACTIONABLE:'var(--orange)',SKIP:'var(--fg3)',NOT_A_BUG:'var(--blue)',
+    DUPLICATE:'var(--purple)',TOO_LARGE:'var(--red)',NEEDS_INFO:'var(--yellow)',
+    ALREADY_FIXED:'var(--green)',RESOLVED:'var(--green)',UNKNOWN:'var(--fg3)'};
+
+  // Header stats
+  const settings = state.settings || {};
+  const maxSlots = settings.max_in_progress || 7;
+  const actionable = counts['ACTIONABLE'] || 0;
+  const pending = keys.filter(k => triaged[k].verdict === 'ACTIONABLE' && !triaged[k].dispatched).length;
+  const resolved = counts['RESOLVED'] || 0;
+  document.getElementById('triage-header').innerHTML = `
+    <div class="queue-stat"><div class="val" style="color:var(--accent)">${keys.length}</div><div class="lbl">Triaged</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--orange)">${pending}</div><div class="lbl">Pending</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--yellow)">${dispatched}</div><div class="lbl">Dispatched</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--blue)">${withPR}</div><div class="lbl">With PR</div></div>
+    <div class="queue-stat"><div class="val" style="color:var(--green)">${resolved}</div><div class="lbl">Resolved</div></div>
+    ${staleCount ? `<div class="queue-stat"><div class="val" style="color:var(--red)">${staleCount}</div><div class="lbl">Stale</div></div>` : ''}
+    <div class="queue-stat"><div class="val">${pending}/${maxSlots}</div><div class="lbl">Slots</div></div>
+    <button onclick="toggleGlobalPause()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:${globalSettings.paused?'var(--green)':'var(--orange)'};color:#0f172a">${globalSettings.paused?'&#9654; Resume':'&#9208; Pause All'}</button>
+  `;
+
+  // Verdict pills
+  document.getElementById('triage-verdicts').innerHTML =
+    Object.entries(counts).sort((a,b) => b[1]-a[1]).map(([v,n]) =>
+      `<span style="padding:3px 10px;border-radius:12px;font-size:.72rem;font-weight:600;border:1px solid ${vcols[v]||'var(--fg3)'};color:${vcols[v]||'var(--fg3)'}">${v} ${n}</span>`
+    ).join('');
+
+  // Age labels inside buttons
+  const reconcileAge = state.last_reconcile ? formatAge(new Date(state.last_reconcile).getTime()/1000) : 'never';
+  document.getElementById('triage-reconcile-age').textContent = reconcileAge;
+  const triageTimestamps = keys.map(k => triaged[k].triaged_at).filter(Boolean);
+  const lastTriageAge = triageTimestamps.length
+    ? formatAge(Math.max(...triageTimestamps.map(t => new Date(t).getTime()/1000)))
+    : 'never';
+  document.getElementById('triage-scan-age').textContent = lastTriageAge;
+
+  // Sort: ACTIONABLE first, then by triaged_at desc
+  const vorder = {ACTIONABLE:0,NEEDS_INFO:1,TOO_LARGE:2,DUPLICATE:3,NOT_A_BUG:4,ALREADY_FIXED:5,RESOLVED:6,SKIP:7};
+  const sorted = keys.sort((a,b) => {
+    const va = vorder[triaged[a].verdict] ?? 8, vb = vorder[triaged[b].verdict] ?? 8;
+    if (va !== vb) return va - vb;
+    return (triaged[b].triaged_at || '').localeCompare(triaged[a].triaged_at || '');
+  });
+
+  const jiraBase = 'https://issues.apache.org/jira/browse/';
+  document.getElementById('triage-body').innerHTML = sorted.map(key => {
+    const e = triaged[key];
+    const vc = vcols[e.verdict] || 'var(--fg3)';
+    const age = e.triaged_at ? formatAge(new Date(e.triaged_at).getTime()/1000) : '—';
+    const dispAge = e.dispatched_at ? formatAge(new Date(e.dispatched_at).getTime()/1000) : (e.dispatched ? 'yes' : '—');
+    const dispStyle = e.dispatched ? 'color:var(--yellow)' : 'color:var(--fg3)';
+    const prLink = (() => {
+      const url = e.resolved_pr || e.pr_url;
+      if (!url) return '—';
+      const pm = url.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+      const color = e.resolved_pr ? 'var(--green)' : 'var(--blue)';
+      if (pm) return `<a href="#pr/${pm[1]}/${pm[2]}" style="color:${color}">#${pm[2]}</a>`;
+      return `<a href="${escHtml(url)}" target="_blank" style="color:${color}">PR</a>`;
+    })();
+    const staleFlag = e.stale ? ` <span style="color:var(--red);font-size:.65rem" title="${escHtml(e.stale_reason||'')}">⚠ stale</span>` : '';
+    const jobCell = (() => {
+      if (!e.job_status) return '—';
+      const colors = {queued:'var(--fg3)',running:'var(--yellow)',done:'var(--green)',error:'var(--red)',budget:'var(--orange)'};
+      const c = colors[e.job_status] || 'var(--fg3)';
+      let label = e.job_status;
+      const needsInput = e.stop_reason === 'needs_input';
+      if (needsInput) label = '⏳ input';
+      const cost = e.job_cost ? ` $${e.job_cost.toFixed(2)}` : '';
+      const color = needsInput ? 'var(--purple)' : c;
+      if (e.session_id) return `<a href="#" onclick="selectSession('${e.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="color:${color};font-weight:600;font-size:.72rem">${label}</a><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
+      return `<span style="color:${color};font-weight:600;font-size:.72rem">${label}</span><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
+    })();
+    const actions = e.verdict === 'ACTIONABLE'
+      ? `<button onclick="redispatchTriageIssue('${escHtml(key)}')" style="padding:2px 8px;border:1px solid var(--orange);background:transparent;color:var(--orange);border-radius:3px;cursor:pointer;font-size:.7rem;font-weight:600">${e.dispatched ? '&#8635; Redispatch' : '&#9654; Dispatch'}</button>`
+      : '';
+    return `<tr>
+      <td><a href="${jiraBase}${escHtml(key)}" target="_blank" style="color:var(--blue)">${escHtml(key)}</a></td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(e.reason||e.summary||'')}">${escHtml(e.summary || e.reason || '—')}${staleFlag}</td>
+      <td><span style="color:${vc};font-weight:600">${escHtml(e.verdict||'?')}</span></td>
+      <td>${escHtml(e.priority||'—')}</td>
+      <td style="font-size:.72rem">${escHtml(e.components||'—')}</td>
+      <td style="color:var(--fg3)">${age}</td>
+      <td style="${dispStyle}">${dispAge}</td>
+      <td>${jobCell}</td>
+      <td>${prLink}</td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function redispatchTriageIssue(key) {
+  if (!confirm(`Redispatch fix job for ${key}?`)) return;
+  const r = await api('/triage/redispatch', {method:'POST', body:{key}});
+  showToast(r.message || r.error || 'Done', r.ok ? 'green' : 'red');
+  loadTriageState();
+}
+
+async function runTriageScan() {
+  const r = await api('/triage/scan', {method:'POST'});
+  showToast(r.message || r.error || 'Done', r.ok ? 'green' : 'red');
+  setTimeout(() => loadTriageState(), 5000);
+}
+
+async function runTriageReconcile() {
+  const r = await api('/triage/reconcile', {method:'POST'});
+  showToast(r.message || r.error || 'Done', r.ok ? 'green' : 'red');
+  setTimeout(() => loadTriageState(), 2000);
+}
+
+// --- File Explorer ---
+let feRoot = 'scripts';
+let feTree = [];
+let feActiveFile = null;
+let feExpandedDirs = new Set(['claude/skills', 'claude/skills/oss-helper']);
+
+function setFileRoot(root, el) {
+  feRoot = root;
+  document.querySelectorAll('.fe-root-tab').forEach(t => t.classList.remove('active'));
+  if (el) el.classList.add('active');
+  loadFileExplorer();
+}
+
+async function loadFileExplorer() {
+  try {
+    feTree = await api('/files?dir=' + feRoot);
+  } catch { feTree = []; }
+  renderFileTree();
+}
+
+function renderFileTree() {
+  const el = document.getElementById('fe-tree');
+  if (!el) return;
+  el.innerHTML = _renderTreeNodes(feTree, 0);
+}
+
+function _renderTreeNodes(nodes, depth) {
+  return nodes.map(n => {
+    const indent = 'padding-left:' + (8 + depth * 16) + 'px';
+    const isActive = feActiveFile && feActiveFile.path === n.path;
+    if (n.type === 'dir') {
+      const expanded = feExpandedDirs.has(n.path);
+      const toggle = expanded ? '&#9662;' : '&#9656;';
+      const children = expanded && n.children ? _renderTreeNodes(n.children, depth + 1) : '';
+      return `<div class="tree-item${isActive?' active':''}" style="${indent}" onclick="feToggleDir('${escHtml(n.path)}')">
+        <span class="tree-toggle">${toggle}</span>
+        <span class="tree-icon">&#128193;</span>
+        <span class="tree-name">${escHtml(n.name)}</span>
+      </div>${children}`;
+    }
+    const icon = n.name.endsWith('.md') ? '&#128196;' : n.name.endsWith('.sh') || n.name.endsWith('.py') ? '&#128220;' : '&#128196;';
+    const sizeK = n.size != null ? `<span style="font-size:.65rem;color:var(--fg3);margin-left:auto">${(n.size/1024).toFixed(1)}K</span>` : '';
+    return `<div class="tree-item${isActive?' active':''}" style="${indent}" onclick="feSelectFile('${escHtml(n.path)}')">
+      <span class="tree-toggle"></span>
+      <span class="tree-icon">${icon}</span>
+      <span class="tree-name">${escHtml(n.name)}</span>
+      ${sizeK}
+    </div>`;
+  }).join('');
+}
+
+function feToggleDir(path) {
+  if (feExpandedDirs.has(path)) feExpandedDirs.delete(path);
+  else feExpandedDirs.add(path);
+  renderFileTree();
+}
+
+async function feSelectFile(path) {
+  const data = await api('/files/content?path=' + encodeURIComponent(path));
+  if (data.content === undefined) { showToast('Cannot read file', 'red'); return; }
+  feActiveFile = { path, content: data.content, original: data.content };
+  renderFileTree();
+  renderFileEditor();
+}
+
+function renderFileEditor() {
+  const el = document.getElementById('fe-editor');
+  if (!el || !feActiveFile) {
+    if (el) el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--fg3);font-size:.85rem">Select a file to edit</div>';
+    return;
+  }
+  const f = feActiveFile;
+  const isMd = f.path.endsWith('.md');
+  const isSkill = isMd && f.path.startsWith('claude/skills/');
+
+  let frontmatterHtml = '';
+  let bodyContent = f.content;
+
+  if (isSkill && f.content.startsWith('---')) {
+    const parsed = parseFrontmatter(f.content);
+    if (parsed) {
+      bodyContent = parsed.body;
+      const fm = parsed.fields;
+      frontmatterHtml = `<div class="fe-frontmatter">
+        <div style="font-size:.7rem;font-weight:600;color:var(--fg3);margin-bottom:.2rem">Frontmatter</div>
+        <div class="fe-fm-row">
+          <label>name</label>
+          <input id="fe-fm-name" value="${escHtml(fm.name||'')}" placeholder="skill-name">
+        </div>
+        <div class="fe-fm-row">
+          <label>description</label>
+          <textarea id="fe-fm-description" rows="2" placeholder="Short description...">${escHtml(fm.description||'')}</textarea>
+        </div>
+        <div class="fe-fm-row">
+          <label>user-invocable</label>
+          <input type="checkbox" id="fe-fm-invocable" ${fm['user-invocable']==='true'||fm['user-invocable']===true?'checked':''} style="width:auto">
+        </div>
+        ${Object.entries(fm).filter(([k])=>!['name','description','user-invocable'].includes(k)).map(([k,v])=>
+          `<div class="fe-fm-row"><label>${escHtml(k)}</label><input id="fe-fm-extra-${escHtml(k)}" value="${escHtml(String(v))}"></div>`
+        ).join('')}
+      </div>`;
+    }
+  }
+
+  el.innerHTML = `
+    <div class="file-editor-header">
+      <span class="file-path">${escHtml(f.path)}</span>
+    </div>
+    <div class="file-editor-body">
+      ${frontmatterHtml}
+      <textarea id="fe-content">${escHtml(bodyContent)}</textarea>
+    </div>
+    <div class="fe-actions">
+      <button onclick="feSave()" style="background:var(--accent);color:#0f172a">Save</button>
+      <button onclick="feRename()" style="background:var(--bg3);color:var(--fg)">Rename</button>
+      <button onclick="feDelete()" style="background:var(--red);color:#fff" title="Delete file">&#10005; Delete</button>
+    </div>`;
+}
+
+function parseFrontmatter(content) {
+  if (!content.startsWith('---')) return null;
+  const end = content.indexOf('---', 3);
+  if (end < 0) return null;
+  const fmBlock = content.substring(3, end).trim();
+  const body = content.substring(end + 3).trimStart();
+  const fields = {};
+  let currentKey = null;
+  for (const line of fmBlock.split('\n')) {
+    const m = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    if (m) {
+      currentKey = m[1];
+      let val = m[2].trim();
+      if (val === '>') val = '';
+      fields[currentKey] = val;
+    } else if (currentKey && line.match(/^\s+/)) {
+      fields[currentKey] = ((fields[currentKey]||'') + ' ' + line.trim()).trim();
+    }
+  }
+  return { fields, body };
+}
+
+function buildFrontmatter() {
+  const nameEl = document.getElementById('fe-fm-name');
+  if (!nameEl) return null;
+  const fields = {
+    name: nameEl.value,
+    description: document.getElementById('fe-fm-description')?.value || '',
+    'user-invocable': document.getElementById('fe-fm-invocable')?.checked || false,
+  };
+  document.querySelectorAll('[id^="fe-fm-extra-"]').forEach(el => {
+    const key = el.id.replace('fe-fm-extra-', '');
+    fields[key] = el.value;
+  });
+  let fm = '---\n';
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === '' || v === false) continue;
+    if (typeof v === 'boolean') fm += `${k}: ${v}\n`;
+    else if (String(v).length > 60) fm += `${k}: >\n  ${v}\n`;
+    else fm += `${k}: ${v}\n`;
+  }
+  fm += '---\n\n';
+  return fm;
+}
+
+async function feSave() {
+  if (!feActiveFile) return;
+  let content = document.getElementById('fe-content')?.value || '';
+  const fm = buildFrontmatter();
+  if (fm) content = fm + content;
+  const r = await api('/files/content', { method: 'POST', body: { path: feActiveFile.path, content } });
+  if (r.ok) {
+    feActiveFile.content = content;
+    feActiveFile.original = content;
+    showToast('Saved: ' + feActiveFile.path, 'green');
+  } else {
+    showToast(r.message || 'Save failed', 'red');
+  }
+}
+
+async function feRename() {
+  if (!feActiveFile) return;
+  const newName = prompt('New name:', feActiveFile.path);
+  if (!newName || newName === feActiveFile.path) return;
+  const r = await api('/files/rename', { method: 'POST', body: { old_path: feActiveFile.path, new_path: newName } });
+  if (r.ok) {
+    showToast('Renamed', 'green');
+    feActiveFile = null;
+    renderFileEditor();
+    loadFileExplorer();
+  } else {
+    showToast(r.message || 'Rename failed', 'red');
+  }
+}
+
+async function feDelete() {
+  if (!feActiveFile) return;
+  if (!confirm('Delete ' + feActiveFile.path + '?')) return;
+  const r = await api('/files/delete', { method: 'POST', body: { path: feActiveFile.path } });
+  if (r.ok) {
+    showToast('Deleted', 'accent');
+    feActiveFile = null;
+    renderFileEditor();
+    loadFileExplorer();
+  } else {
+    showToast(r.message || 'Delete failed', 'red');
+  }
+}
+
+async function feNewFile() {
+  const name = prompt('File path (relative to ' + feRoot + '/):', feRoot + '/new-file.md');
+  if (!name) return;
+  const r = await api('/files/create', { method: 'POST', body: { path: name, type: 'file' } });
+  if (r.ok) { showToast('Created', 'green'); loadFileExplorer(); feSelectFile(name); }
+  else showToast(r.message || 'Failed', 'red');
+}
+
+async function feNewFolder() {
+  const name = prompt('Folder path (relative to ' + feRoot + '/):', feRoot + '/new-folder');
+  if (!name) return;
+  const r = await api('/files/create', { method: 'POST', body: { path: name, type: 'dir' } });
+  if (r.ok) { showToast('Created', 'green'); feExpandedDirs.add(name); loadFileExplorer(); }
+  else showToast(r.message || 'Failed', 'red');
+}
+
+// --- Sidebar resizer ---
+{
+  const resizer = document.getElementById('chat-resizer');
+  const sidebar = document.querySelector('.chat-sidebar');
+  let startX, startW;
+  resizer.addEventListener('mousedown', (e) => {
+    startX = e.clientX;
+    startW = sidebar.offsetWidth;
+    resizer.classList.add('dragging');
+    const onMove = (e) => {
+      const w = Math.max(150, Math.min(600, startW + e.clientX - startX));
+      sidebar.style.width = w + 'px';
+    };
+    const onUp = () => {
+      resizer.classList.remove('dragging');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    e.preventDefault();
+  });
+}
+
+// --- Global keyboard shortcuts ---
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
+    document.querySelectorAll('.popup-overlay').forEach(m => m.remove());
+  }
+});
+
+window.addEventListener('beforeunload', () => {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+  if (notifSource) { notifSource.close(); notifSource = null; }
+});
+
+// --- Init ---
+loadSessions();
+api('/models').then(m => { modelsData = m; });
+api('/actions').then(a => { actionsData = a || []; updateActionBadgeStyles(); });
+loadWatches().then(() => loadProjects()).then(() => restoreFromHash());
+initNotifications();
+setInterval(loadSessions, 10000);
+async function updateHeaderStats() {
+  const [settings, queue] = await Promise.all([api('/settings'), api('/queue')]);
+  const el = document.getElementById('worker-status');
+  const qBadge = queue.queued > 0 ? ` | <span style="color:var(--yellow)">${queue.queued} queued</span>` : '';
+  const pauseBadge = settings.paused
+    ? ` | <span onclick="toggleGlobalPause()" style="color:var(--red);cursor:pointer;font-weight:600" title="Click to resume">⏸ PAUSED</span>`
+    : ` | <span onclick="toggleGlobalPause()" style="color:var(--green);cursor:pointer" title="Click to pause">▶ Active</span>`;
+  el.innerHTML = `${settings.running_workers}/${settings.max_workers} workers${qBadge}${pauseBadge}`;
+}
+updateHeaderStats();
+setInterval(updateHeaderStats, 5000);
