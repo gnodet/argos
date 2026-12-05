@@ -90,7 +90,7 @@ def _check_pulls_changed(repo: str, etag: str | None) -> tuple[bool, list[int], 
             return True, pr_numbers, pr_objects, new_etag
     except Exception as e:
         log.warning("Failed to check pulls for %s: %s", repo, e)
-    return True, [], [], None
+    return False, [], [], None
 
 
 def _poll_pr(prkey: str, state: dict) -> list[str]:

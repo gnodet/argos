@@ -1,5 +1,6 @@
 """HTTP API handler and UI serving."""
 
+import collections
 import json
 import re
 import subprocess
@@ -13,7 +14,7 @@ from urllib.parse import urlparse, parse_qs
 from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _ENV_FILE,
     ALL_SIGNALS, SIGNAL_TO_JOB_TYPE, MAX_WORKERS, DEFAULT_MODEL, DEFAULT_MAX_TURNS,
-    SESSION_TIMEOUT, POLL_INTERVAL, _COALESCE_WINDOW_S, _PAUSED, _pause_lock,
+    POLL_INTERVAL, _COALESCE_WINDOW_S, _PAUSED, _pause_lock,
     FORGEBOT_SKILLS_DIR,
 )
 from .db import _db_lock, _get_db, _repo_to_project, _sse_lock, _sse_subscribers, _sse_publish, get_costs, log
@@ -52,6 +53,16 @@ def _html_resp(handler: BaseHTTPRequestHandler, code: int, html: str) -> None:
     handler.wfile.write(body)
 
 
+def _static_resp(handler: BaseHTTPRequestHandler, code: int, content: str, content_type: str) -> None:
+    body = content.encode()
+    handler.send_response(code)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-cache")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
 def _sse_resp(handler: BaseHTTPRequestHandler, session_id: str) -> None:
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
@@ -61,7 +72,7 @@ def _sse_resp(handler: BaseHTTPRequestHandler, session_id: str) -> None:
     handler.end_headers()
     handler.wfile.flush()
 
-    q: list = []
+    q: collections.deque = collections.deque()
     with _sse_lock:
         _sse_subscribers[session_id].append(q)
 
@@ -70,7 +81,7 @@ def _sse_resp(handler: BaseHTTPRequestHandler, session_id: str) -> None:
         last_keepalive = time.time()
         while True:
             if q:
-                chunk = q.pop(0)
+                chunk = q.popleft()
                 handler.wfile.write(chunk.encode() if isinstance(chunk, str) else chunk)
                 handler.wfile.flush()
                 last_keepalive = time.time()
@@ -95,30 +106,45 @@ def _sse_resp(handler: BaseHTTPRequestHandler, session_id: str) -> None:
 # Web UI
 # ---------------------------------------------------------------------------
 
-_UI_FILE = SCRIPTS_DIR / "forgebot-ui.html"
-_ui_cache: tuple[float, str] = (0.0, "")
+_UI_FILES = {
+    "html": SCRIPTS_DIR / "forgebot-ui.html",
+    "css":  SCRIPTS_DIR / "forgebot-ui.css",
+    "js":   SCRIPTS_DIR / "forgebot-ui.js",
+}
+_ui_cache: dict[str, tuple[float, str]] = {k: (0.0, "") for k in _UI_FILES}
 _ui_lock = threading.Lock()
 
 
 def render_ui() -> str:
     with _ui_lock:
-        return _reload_ui_if_changed() or "<h1>forgebot-ui.html not found</h1>"
+        return _reload_ui_file("html") or "<h1>forgebot-ui.html not found</h1>"
 
 
-def _reload_ui_if_changed() -> str | None:
-    global _ui_cache
+def render_css() -> str:
+    with _ui_lock:
+        return _reload_ui_file("css") or ""
+
+
+def render_js() -> str:
+    with _ui_lock:
+        return _reload_ui_file("js") or ""
+
+
+def _reload_ui_file(key: str) -> str | None:
+    fpath = _UI_FILES[key]
     try:
-        mtime = _UI_FILE.stat().st_mtime
+        mtime = fpath.stat().st_mtime
     except FileNotFoundError:
         return None
-    if mtime != _ui_cache[0]:
-        html = _UI_FILE.read_text(encoding="utf-8")
-        prev_mtime = _ui_cache[0]
-        _ui_cache = (mtime, html)
-        if prev_mtime > 0:
-            log.info("UI file changed — notifying browsers")
+    cached_mtime, cached_content = _ui_cache[key]
+    if mtime != cached_mtime:
+        content = fpath.read_text(encoding="utf-8")
+        _ui_cache[key] = (mtime, content)
+        if cached_mtime > 0:
+            log.info("UI file %s changed — notifying browsers", fpath.name)
             _sse_publish("__all__", "reload", {})
-    return _ui_cache[1]
+        return content
+    return cached_content
 
 
 def _ui_watcher() -> None:
@@ -126,7 +152,8 @@ def _ui_watcher() -> None:
     while not _shutting_down:
         time.sleep(2)
         with _ui_lock:
-            _reload_ui_if_changed()
+            for key in _UI_FILES:
+                _reload_ui_file(key)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +182,12 @@ class ForgebotHandler(BaseHTTPRequestHandler):
 
         if path in ("", "/ui"):
             _html_resp(self, 200, render_ui())
+
+        elif path == "/forgebot-ui.css":
+            _static_resp(self, 200, render_css(), "text/css; charset=utf-8")
+
+        elif path == "/forgebot-ui.js":
+            _static_resp(self, 200, render_js(), "application/javascript; charset=utf-8")
 
         elif path == "/api/sessions":
             result = sessions.list_sessions(
@@ -208,7 +241,6 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 "max_workers": MAX_WORKERS,
                 "default_model": DEFAULT_MODEL,
                 "default_max_turns": DEFAULT_MAX_TURNS,
-                "session_timeout": SESSION_TIMEOUT,
                 "running_workers": queue._running_workers,
                 "paused": paused,
                 "shutting_down": _shutting_down,

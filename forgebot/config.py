@@ -98,7 +98,6 @@ BIND = os.environ.get("FORGEBOT_BIND", "0.0.0.0")
 MAX_WORKERS = int(os.environ.get("FORGEBOT_MAX_WORKERS", "2"))
 DEFAULT_MODEL = os.environ.get("FORGEBOT_MODEL", "")
 DEFAULT_MAX_TURNS = int(os.environ.get("FORGEBOT_MAX_TURNS", "50"))
-SESSION_TIMEOUT = int(os.environ.get("FORGEBOT_SESSION_TIMEOUT", "1800"))
 
 # Embedded gateway (signal detection + webhook receiver)
 GH_PORT = int(os.environ.get("FORGEBOT_GH_PORT", "8646"))

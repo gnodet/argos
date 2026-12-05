@@ -928,41 +928,44 @@ def _try_dispatch_next_job() -> None:
         if _PAUSED:
             return
 
-    with _worker_lock:
-        if _running_workers >= MAX_WORKERS:
-            return
-
     paused_keys = set()
     with _registry_lock:
         for lkey, entry in _listeners.items():
             if entry.get("pr", 0) == 0 and entry.get("paused"):
                 paused_keys.add(entry["repo"])
 
-    with _db_lock:
-        conn = _get_db()
-        if paused_keys:
-            placeholders = ",".join("?" for _ in paused_keys)
-            row = conn.execute(
-                f"SELECT * FROM jobs WHERE status='queued'"
-                f" AND COALESCE(project,'') NOT IN ({placeholders})"
-                f" AND COALESCE(repo,'') NOT IN ({placeholders})"
-                f" ORDER BY priority, created_at LIMIT 1",
-                list(paused_keys) + list(paused_keys),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT * FROM jobs WHERE status='queued' ORDER BY priority, created_at LIMIT 1"
-            ).fetchone()
-        conn.close()
-
-    if not row:
-        return
-
-    job = dict(row)
-
     with _worker_lock:
         if _running_workers >= MAX_WORKERS:
             return
+
+        with _db_lock:
+            conn = _get_db()
+            if paused_keys:
+                placeholders = ",".join("?" for _ in paused_keys)
+                row = conn.execute(
+                    f"SELECT * FROM jobs WHERE status='queued'"
+                    f" AND COALESCE(project,'') NOT IN ({placeholders})"
+                    f" AND COALESCE(repo,'') NOT IN ({placeholders})"
+                    f" ORDER BY priority, created_at LIMIT 1",
+                    list(paused_keys) + list(paused_keys),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE status='queued' ORDER BY priority, created_at LIMIT 1"
+                ).fetchone()
+
+            if not row:
+                conn.close()
+                return
+
+            job = dict(row)
+            conn.execute(
+                "UPDATE jobs SET status='running', started_at=? WHERE id=?",
+                (time.time(), job["id"]),
+            )
+            conn.commit()
+            conn.close()
+
         _running_workers += 1
 
     log.info("Dispatching job #%d [%s] %s#%s", job["id"], job["type"], job["repo"], job["pr"])
@@ -970,15 +973,6 @@ def _try_dispatch_next_job() -> None:
         "type": "job_started", "job_id": job["id"],
         "job_type": job["type"], "repo": job["repo"], "pr": job["pr"],
     })
-
-    with _db_lock:
-        conn = _get_db()
-        conn.execute(
-            "UPDATE jobs SET status='running', started_at=? WHERE id=?",
-            (time.time(), job["id"]),
-        )
-        conn.commit()
-        conn.close()
 
     from .sessions import create_session, start_session
     session_id = create_session(

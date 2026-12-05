@@ -13,6 +13,25 @@ from .config import SCRIPTS_DIR, _READ_ONLY_SESSION_TYPES, _build_session_env
 from .db import _db_lock, _get_db, _repo_to_project, _sse_publish, log
 from .worktrees import _discover_worktree, _ensure_session_worktree
 
+# Per-million-token pricing: (input, output, cache_write, cache_read)
+_MODEL_PRICING = {
+    "opus":   (15,    75,    18.75, 1.5),
+    "sonnet": (3,     15,    3.75,  0.3),
+    "haiku":  (0.80,  4,     1,     0.08),
+    "fable":  (3,     15,    3.75,  0.3),
+}
+
+
+def _estimate_cost(model_id: str, in_tok: int, out_tok: int,
+                   cache_read: int, cache_write: int) -> float:
+    mid = model_id.lower()
+    for key, prices in _MODEL_PRICING.items():
+        if key in mid:
+            p_in, p_out, p_cw, p_cr = prices
+            return (in_tok * p_in + out_tok * p_out +
+                    cache_write * p_cw + cache_read * p_cr) / 1_000_000
+    return (in_tok * 3 + out_tok * 15 + cache_write * 3.75 + cache_read * 0.3) / 1_000_000
+
 # ---------------------------------------------------------------------------
 # Session Manager
 # ---------------------------------------------------------------------------
@@ -257,7 +276,7 @@ def _run_session(session_id: str, session: dict) -> None:
                         cost_data["context_window"] = 200_000
                     else:
                         cost_data["context_window"] = 200_000
-                    est = (in_tok * 15 + out_tok * 75 + cache_write * 18.75 + cache_read * 1.5) / 1_000_000
+                    est = _estimate_cost(model_id, in_tok, out_tok, cache_read, cache_write)
                     cost_data["cost_usd"] = cost_data.get("cost_usd", 0) + est
                     if cost_data["turns"] % 3 == 0:
                         with _db_lock:

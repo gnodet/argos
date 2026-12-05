@@ -113,9 +113,7 @@ def _repos_with_poll_wildcard() -> set[str]:
     return repos
 
 
-def _pr_has_listeners(pr_key_str: str) -> bool:
-    prefix = pr_key_str + "@"
-    return any(k.startswith(prefix) for k in _listeners)
+_pr_has_listeners = _pr_has_direct_listeners
 
 
 def load_registry() -> None:
