@@ -3974,6 +3974,7 @@ let _issuesRepo = '';           // currently selected repo
 let _issuesRepos = [];          // all repos from projects
 let _issuesPaneInited = false;
 let _issuesJobBadges = {};      // issue_url -> {job_id, status}
+let _issueViewMode = 'table';   // 'cards' | 'table'
 
 async function initIssuesPane() {
   if (!_issuesPaneInited) {
@@ -4070,7 +4071,87 @@ function renderIssues() {
     return;
   }
 
-  el.innerHTML = filtered.map(issue => renderIssueCard(issue)).join('');
+  if (_issueViewMode === 'table' && window.innerWidth >= 700) {
+    el.innerHTML = renderIssueTable(filtered);
+  } else {
+    el.innerHTML = filtered.map(issue => renderIssueCard(issue)).join('');
+  }
+}
+
+function setIssueView(mode) {
+  _issueViewMode = mode;
+  const cBtn = document.getElementById('issues-view-cards');
+  const tBtn = document.getElementById('issues-view-table');
+  if (cBtn) {
+    cBtn.style.background = mode === 'cards' ? 'var(--bg3)' : 'var(--bg)';
+    cBtn.style.color      = mode === 'cards' ? 'var(--fg)'  : 'var(--fg3)';
+  }
+  if (tBtn) {
+    tBtn.style.background = mode === 'table' ? 'var(--bg3)' : 'var(--bg)';
+    tBtn.style.color      = mode === 'table' ? 'var(--fg)'  : 'var(--fg3)';
+  }
+  renderIssues();
+}
+
+function renderIssueTable(issues) {
+  const rows = issues.map(issue => {
+    const stateClass = issue.state === 'OPEN' ? 'issue-state-open' : 'issue-state-closed';
+    const stateLabel = issue.state === 'OPEN' ? 'Open' : 'Closed';
+    const age = formatAge(new Date(issue.updated_at).getTime() / 1000);
+    const issueUrl = issue.url;
+
+    const labelsHtml = issue.labels.slice(0, 4).map(l => {
+      const hex = issue.label_colors?.[l] || '888888';
+      return `<span class="issue-label" style="background:#${hex}22;color:#${hex};border-color:#${hex}44">${escHtml(l)}</span>`;
+    }).join('');
+
+    const jobInfo = _issuesJobBadges[issueUrl];
+    let jobBadgeHtml = '';
+    if (jobInfo) {
+      const color = jobInfo.status === 'running' ? 'var(--yellow)' :
+                    jobInfo.status === 'done'    ? 'var(--green)' :
+                    jobInfo.status === 'failed'  ? 'var(--red)' : 'var(--fg3)';
+      const icon = jobInfo.type === 'discuss-issue' ? '💬' : '🔧';
+      const click = jobInfo.session_id
+        ? `selectSession('${jobInfo.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));`
+        : `switchMainTab(document.querySelector('[data-pane=jobs]'));`;
+      jobBadgeHtml = `<a href="#" onclick="${click}return false"
+        class="issue-job-badge" style="background:${color}22;color:${color}"
+        title="#${jobInfo.job_id} ${jobInfo.status}">${icon} #${jobInfo.job_id}</a>`;
+    }
+
+    const disableImpl = !!(jobInfo && jobInfo.status === 'running');
+    const implBtn = `<button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
+      onclick="issueAction('${_issuesRepo}',${issue.number},'implement','${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      title="Implement" style="padding:1px 7px;font-size:.68rem">🔧</button>`;
+    const discBtn = `<button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
+      onclick="issueAction('${_issuesRepo}',${issue.number},'discuss','${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      title="Discuss" style="padding:1px 7px;font-size:.68rem">💬</button>`;
+
+    return `<tr>
+      <td style="font-family:var(--mono);font-size:.72rem;color:var(--fg3);white-space:nowrap">
+        <a href="${escHtml(issueUrl)}" target="_blank" rel="noopener" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
+      </td>
+      <td><span class="issue-state-badge ${stateClass}">${stateLabel}</span></td>
+      <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+        <a href="${escHtml(issueUrl)}" target="_blank" rel="noopener" class="issue-title" style="font-size:.82rem">${escHtml(issue.title)}</a>
+      </td>
+      <td><div class="issue-labels">${labelsHtml}</div></td>
+      <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${escHtml(issue.author || '')}</td>
+      <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${issue.comments ? `💬 ${issue.comments}` : ''}</td>
+      <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${escHtml(age)}</td>
+      <td style="white-space:nowrap">${jobBadgeHtml}</td>
+      <td style="white-space:nowrap;display:flex;gap:3px;padding:.2rem .4rem">${implBtn}${discBtn}</td>
+    </tr>`;
+  }).join('');
+
+  return `<table class="jobs-table issue-table">
+    <thead><tr>
+      <th>#</th><th>State</th><th>Title</th><th>Labels</th>
+      <th>Author</th><th>Comments</th><th>Updated</th><th>Job</th><th>Actions</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
 }
 
 function renderIssueCard(issue) {

@@ -16,7 +16,7 @@
   <span style="font-size:1.3rem">⚒</span>
   <h1>ForgeBot</h1>
   <div class="main-tabs" style="border:none;padding:0;margin-left:1.5rem">
-    <div class="main-tab active" data-pane="projects" onclick="switchMainTab(this)">Projects</div>
+    <div class="main-tab active" data-pane="projects" onclick="switchMainTab(this)">PRs</div>
     <div class="main-tab" data-pane="issues" onclick="switchMainTab(this)">Issues</div>
     <div class="main-tab" data-pane="chat" onclick="switchMainTab(this)">Chat</div>
     <div class="main-tab" data-pane="jobs" onclick="switchMainTab(this)">Jobs</div>
@@ -29,10 +29,10 @@
   </div>
   <div class="main-tabs-mobile" id="main-tabs-mobile">
     <button class="main-tab-mobile-btn" onclick="toggleMobileNav(event)">
-      <span id="main-tab-mobile-label">Projects</span> ▾
+      <span id="main-tab-mobile-label">PRs</span> ▾
     </button>
     <div class="main-tab-mobile-dropdown" id="main-tab-mobile-dropdown">
-      <div class="main-tab-mobile-item" data-pane="projects" onclick="switchMainTab(document.querySelector('[data-pane=projects]'))">Projects</div>
+      <div class="main-tab-mobile-item" data-pane="projects" onclick="switchMainTab(document.querySelector('[data-pane=projects]'))">PRs</div>
       <div class="main-tab-mobile-item" data-pane="issues" onclick="switchMainTab(document.querySelector('[data-pane=issues]'))">Issues</div>
       <div class="main-tab-mobile-item" data-pane="chat" onclick="switchMainTab(document.querySelector('[data-pane=chat]'))">Chat</div>
       <div class="main-tab-mobile-item" data-pane="jobs" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'))">Jobs</div>
@@ -84,6 +84,10 @@
         <input type="text" id="issues-label-filter" placeholder="Label filter..." oninput="renderIssues()" style="width:140px">
         <input type="text" id="issues-search" placeholder="Search title..." oninput="renderIssues()" style="width:180px">
         <button onclick="loadIssues(true)" title="Refresh issues" style="padding:.3rem .6rem">↻</button>
+        <span style="display:inline-flex;gap:1px;margin-left:.25rem">
+          <button id="issues-view-cards" onclick="setIssueView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
+          <button id="issues-view-table" onclick="setIssueView('table')" title="Compact view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
+        </span>
       </div>
     </div>
     <div class="issues-content" id="issues-content">

@@ -77,6 +77,11 @@ a:hover { text-decoration: underline; color: #bae6fd; }
 
 /* Main area */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+/* Main nav tabs (desktop) */
+.main-tabs { display: flex; align-items: center; }
+.main-tab { padding: .6rem 1rem; font-size: .82rem; font-weight: 600; color: var(--fg3); cursor: pointer; border-bottom: 2px solid transparent; }
+.main-tab:hover { color: var(--fg); }
+.main-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 /* Mobile nav dropdown */
 .main-tabs-mobile { display: none; position: relative; margin-left: 1rem; }
 .main-tab-mobile-btn { background: none; border: 1px solid var(--bg3); border-radius: 4px; color: var(--fg); font-size: .82rem; font-weight: 600; padding: .3rem .7rem; cursor: pointer; display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
@@ -741,6 +746,11 @@ a:hover { text-decoration: underline; color: #bae6fd; }
   .issues-filters input { width: 110px !important; }
   .issues-content { padding: .5rem .75rem; }
 }
+
+/* Issue table tweaks */
+.issue-table td { vertical-align: middle; }
+.issue-table td:last-child { display: table-cell; }  /* override flex from card */
+.issue-table .issue-labels { flex-wrap: nowrap; overflow: hidden; max-width: 220px; }
 
 /* New session modal */
 .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 100; align-items: center; justify-content: center; }
