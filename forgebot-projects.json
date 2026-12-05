@@ -1,0 +1,40 @@
+[
+  {
+    "name": "maven",
+    "repos": [
+      "apache/maven",
+      "apache/maven-resolver",
+      "apache/maven-mvnd",
+      "apache/maven-surefire",
+      "apache/maven-compiler-plugin",
+      "apache/maven-shade-plugin"
+    ]
+  },
+  {
+    "name": "camel",
+    "repos": [
+      "apache/camel",
+      "apache/camel-spring-boot",
+      "apache/camel-quarkus"
+    ]
+  },
+  {
+    "name": "jline",
+    "repos": [
+      "jline/jline3"
+    ]
+  },
+  {
+    "name": "sshd",
+    "repos": [
+      "apache/mina-sshd"
+    ]
+  },
+  {
+    "name": "maveniverse",
+    "repos": [
+      "maveniverse/domtrip",
+      "maveniverse/scalpel"
+    ]
+  }
+]

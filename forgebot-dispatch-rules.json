@@ -1,0 +1,191 @@
+[
+  {
+    "id": "c933017e",
+    "name": "Review new PRs",
+    "project": "*",
+    "signals": [
+      "OPENED",
+      "PUSHED",
+      "CI_GREEN",
+      "REVIEW_REQUESTED"
+    ],
+    "action": "review",
+    "conditions": [
+      {
+        "field": "author",
+        "op": "not_in",
+        "value": [
+          "dependabot",
+          "renovate",
+          "github-actions",
+          "app/dependabot",
+          "app/github-actions"
+        ]
+      },
+      {
+        "field": "draft",
+        "op": "eq",
+        "value": false
+      },
+      {
+        "field": "ci",
+        "op": "in",
+        "value": [
+          "success"
+        ]
+      },
+      {
+        "field": "labels.name",
+        "op": "not_contains",
+        "value": "dependencies"
+      }
+    ],
+    "cooldown_hours": 4,
+    "dedup_field": "head_sha",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": true
+  },
+  {
+    "id": "321965b5",
+    "name": "Re-review on changes requested",
+    "project": "*",
+    "signals": [
+      "CHANGES_REQUESTED",
+      "NEW_COMMENTS"
+    ],
+    "action": "babysit",
+    "conditions": [
+      {
+        "field": "draft",
+        "op": "eq",
+        "value": false
+      }
+    ],
+    "cooldown_hours": 1,
+    "dedup_field": "",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": true
+  },
+  {
+    "id": "4337b6bb",
+    "name": "Fix CI failures",
+    "project": "*",
+    "signals": [
+      "CI_FAILED"
+    ],
+    "action": "babysit",
+    "conditions": [
+      {
+        "field": "author",
+        "op": "not_in",
+        "value": [
+          "dependabot",
+          "renovate",
+          "github-actions"
+        ]
+      },
+      {
+        "field": "draft",
+        "op": "eq",
+        "value": false
+      }
+    ],
+    "cooldown_hours": 2,
+    "dedup_field": "head_sha",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": false
+  },
+  {
+    "id": "58c66bf5",
+    "name": "Backport Maven on label",
+    "project": "maven",
+    "signals": [
+      "MERGED"
+    ],
+    "action": "backport",
+    "conditions": [
+      {
+        "field": "labels.name",
+        "op": "matches",
+        "value": "^(backport|forward-port)"
+      }
+    ],
+    "cooldown_hours": 0,
+    "dedup_field": "",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": true
+  },
+  {
+    "id": "a7b2c41f",
+    "name": "Backport Camel on label",
+    "project": "camel",
+    "signals": [
+      "MERGED"
+    ],
+    "action": "backport",
+    "conditions": [
+      {
+        "field": "labels.name",
+        "op": "matches",
+        "value": "^(lts$|port/(?!skip$))"
+      }
+    ],
+    "cooldown_hours": 0,
+    "dedup_field": "",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": true
+  },
+  {
+    "id": "5f76993c",
+    "name": "Auto-merge bot PRs",
+    "project": "*",
+    "signals": [
+      "CI_GREEN",
+      "APPROVED"
+    ],
+    "action": "merge",
+    "conditions": [
+      {
+        "field": "author",
+        "op": "in",
+        "value": [
+          "dependabot",
+          "renovate"
+        ]
+      },
+      {
+        "field": "ci",
+        "op": "in",
+        "value": [
+          "success"
+        ]
+      },
+      {
+        "field": "unresolved_threads",
+        "op": "count_eq",
+        "value": 0
+      },
+      {
+        "field": "draft",
+        "op": "eq",
+        "value": false
+      }
+    ],
+    "cooldown_hours": 1,
+    "dedup_field": "head_sha",
+    "model": "",
+    "max_turns": 0,
+    "effort": "",
+    "enabled": false
+  }
+]

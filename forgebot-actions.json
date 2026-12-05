@@ -1,0 +1,112 @@
+[
+  {
+    "id": "review",
+    "label": "Review",
+    "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow. Post your review with inline comments on specific lines.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 50,
+    "effort": "high",
+    "priority": 2,
+    "color": "#7c3aed",
+    "allow_merge": false
+  },
+  {
+    "id": "babysit",
+    "label": "Babysit",
+    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}. Investigate and take the appropriate action.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 25,
+    "effort": "high",
+    "priority": 5,
+    "color": "#2563eb",
+    "allow_merge": false
+  },
+  {
+    "id": "fix",
+    "label": "Fix CI",
+    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Use the oss-helper/fix-ci-errors skill. Investigate the CI failure logs, identify the root cause, fix the code, and push the fix. Do NOT wait for CI to finish after pushing \u2014 just push and exit.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 50,
+    "effort": "high",
+    "priority": 4,
+    "color": "#dc2626",
+    "allow_merge": false
+  },
+  {
+    "id": "triage",
+    "label": "Triage",
+    "color": "#0891b2",
+    "prompt": "Triage the issue or pull request {repo}#{pr} (branch: {branch}). Assess severity, classify the problem, and recommend next steps.",
+    "model": "claude-haiku-4-5",
+    "max_turns": 30,
+    "effort": "medium",
+    "priority": 3,
+    "allow_merge": false
+  },
+  {
+    "id": "merge",
+    "label": "Merge",
+    "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.",
+    "model": "claude-haiku-4-5",
+    "max_turns": 10,
+    "effort": "low",
+    "priority": 5,
+    "color": "#15803d",
+    "allow_merge": true
+  },
+  {
+    "id": "backport",
+    "label": "Backport",
+    "prompt": "Port the changes from {repo}#{pr} (branch: {branch}) to these target branches: {backport_branches}.\nLabels on the PR: {labels}\n\nUse the oss-helper/backport-pr skill.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 25,
+    "effort": "high",
+    "priority": 6,
+    "color": "#d97706",
+    "allow_merge": false
+  },
+  {
+    "id": "manual",
+    "label": "Manual",
+    "prompt": "",
+    "model": "",
+    "max_turns": 50,
+    "effort": "",
+    "priority": 1,
+    "color": "#059669",
+    "allow_merge": false
+  },
+  {
+    "id": "cron",
+    "label": "Cron",
+    "prompt": "",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 15,
+    "effort": "medium",
+    "priority": 7,
+    "color": "#334155",
+    "allow_merge": false
+  },
+  {
+    "id": "changes_requested",
+    "label": "Address Changes",
+    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill. Read the review comments, understand what the reviewer wants, address each comment with code changes, and push the fixes.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 25,
+    "effort": "high",
+    "priority": 5,
+    "color": "#2563eb",
+    "allow_merge": false
+  },
+  {
+    "id": "new_comments",
+    "label": "Handle Comments",
+    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill. Read the new comments. If they require code changes, make them and push. If they are just informational, acknowledge them if appropriate.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 25,
+    "effort": "high",
+    "priority": 5,
+    "color": "#2563eb",
+    "allow_merge": false
+  }
+]

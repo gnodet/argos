@@ -1,0 +1,65 @@
+[
+  {
+    "project": "*",
+    "type": "review",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 50,
+    "effort": "high"
+  },
+  {
+    "project": "*",
+    "type": "babysit",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 50,
+    "effort": "high"
+  },
+  {
+    "project": "*",
+    "type": "triage",
+    "model": "claude-haiku-4-5",
+    "max_turns": 30,
+    "effort": "medium"
+  },
+  {
+    "project": "*",
+    "type": "fix",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 100,
+    "effort": "high"
+  },
+  {
+    "project": "*",
+    "type": "backport",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 30,
+    "effort": "medium"
+  },
+  {
+    "project": "*",
+    "type": "manual",
+    "model": "claude-opus-4-6[1m]",
+    "max_turns": 100,
+    "effort": ""
+  },
+  {
+    "project": "*",
+    "type": "cron",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 15,
+    "effort": "medium"
+  },
+  {
+    "project": "*",
+    "type": "merge",
+    "model": "claude-haiku-4-5",
+    "effort": "medium",
+    "max_turns": 30
+  },
+  {
+    "project": "*",
+    "type": "*",
+    "model": "claude-sonnet-4-5",
+    "effort": "medium",
+    "max_turns": 50
+  }
+]

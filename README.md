@@ -1,260 +1,217 @@
-# pr-gateway
+# ForgeBot
 
-An event-driven GitHub PR watcher daemon. It monitors pull requests via GitHub webhooks and/or polling, translates raw GitHub events into a clean signal vocabulary (`PUSHED`, `CI_GREEN`, `APPROVED`, …), and POSTs them as HMAC-signed JSON to any webhook endpoint — an AI agent, a CI orchestrator, a custom script, or anything else that accepts HTTP callbacks.
+A Claude Code session orchestrator with an embedded PR gateway. It monitors GitHub pull requests, detects events (CI failures, review requests, new comments, ...), and automatically dispatches Claude Code sessions to handle them — reviewing PRs, fixing CI, addressing review feedback, resolving conflicts, backporting, and merging.
 
-The output format is intentionally generic: standard `X-Hub-Signature-256` signing, plain JSON body. The author uses it with [Hermes Agent](https://hermes-agent.nousresearch.com), but there is no hard dependency on it.
-
-## How it works
+## Architecture
 
 ```
-GitHub webhooks / polling
+GitHub (webhooks / polling)
         │
         ▼
-  pr-gateway.py          (daemon — two HTTP servers + poller thread)
-  ├── :8645              API: register/remove/list listeners, history dashboard
-  └── :8646              Webhook receiver (public, receives GitHub events)
-        │
-        ▼  signals: PUSHED, CI_GREEN, CI_FAILED, APPROVED, ...
-  Your webhook endpoint  (any HTTP server that accepts signed JSON)
+  forgebot.py              Single-file Python daemon (:8747)
+  ├── Signal detection     Translates GitHub events into signals
+  ├── Dispatch rules       Routes signals to job types (review, babysit, merge, ...)
+  ├── Job queue            Priority queue with coalescing and concurrency control
+  ├── Worker pool          Spawns Claude Code sessions (claude --print, --resume)
+  ├── Web UI               Real-time dashboard (forgebot-ui.html, hot-reloaded)
+  ├── Cron scheduler       Periodic tasks (triage, digests, reconciliation)
+  └── PR cache             ETag-based GraphQL cache for all tracked repos
 ```
 
 ## Signals
 
+Events detected from GitHub and translated into an internal vocabulary:
+
 | Signal | Trigger |
 |--------|---------|
-| `PUSHED` | New commits pushed to the PR |
+| `PUSHED` | New commits on the PR branch |
 | `OPENED` | PR opened or reopened |
 | `MERGED` | PR merged |
 | `CLOSED` | PR closed without merge |
-| `DRAFT` | PR converted to draft |
 | `CI_GREEN` | All CI checks passed |
 | `CI_FAILED` | One or more CI checks failed |
-| `CI_CANCELLED` | CI run cancelled/skipped |
-| `NEW_COMMENTS` | New comments or reviews posted |
+| `NEW_COMMENTS` | New review comments posted |
 | `APPROVED` | PR approved |
 | `CHANGES_REQUESTED` | Changes requested in review |
-| `REVIEW_REQUESTED` | Review requested |
+| `REVIEW_REQUESTED` | Review requested (filtered to bot user) |
+| `CONFLICTING` | PR branch has merge conflicts |
 | `LABELED` | Label added or removed |
 
-## Payload format
+Signals are coalesced within a 15-second window. `PUSHED` cancels pending `CI_GREEN`/`CI_FAILED`.
 
-Each signal is delivered as an HMAC-signed (`X-Hub-Signature-256`) JSON POST:
+## Actions
 
-```json
-{
-  "source":          "pr-gateway",
-  "signal":          "CI_GREEN",
-  "repo":            "owner/repo",
-  "pr":              123,
-  "branch":          "fix/my-branch",
-  "worktree":        "/optional/local/path",
-  "deliver_chat_id": "origin"
-}
-```
+Each signal maps to a job type, which maps to an action with a prompt, model, turn limit, and priority:
 
-The `X-GitHub-Event` header is set to `pr_gateway`. Receivers that validate GitHub webhook signatures will accept the payload as-is.
+| Action | Priority | Description |
+|--------|----------|-------------|
+| `manual` | 1 | Free-form prompt from the UI |
+| `review` | 2 | Full code review with inline GitHub comments |
+| `triage` | 3 | Issue triage and analysis |
+| `fix` / `fix-issue` | 4 | Fix CI, address review, fix JIRA issues |
+| `babysit` | 5 | React to events (CI fail, comments, pushes) |
+| `merge` | 5 | Approve + squash-merge when ready |
+| `backport` | 6 | Cherry-pick to maintenance branches |
 
-`deliver_chat_id` and `worktree` are pass-through fields — pr-gateway stores whatever value was registered with the listener and echoes it back in every signal. They are ignored by receivers that don't use them.
+Actions are defined in `forgebot-actions.json` and editable in the Settings UI.
 
-## Source modes
+## Quick Start
 
-- **`poll`** (default): pr-gateway polls GitHub every 30s using ETag-conditional requests (304s are free). Works for any repo, no webhook setup needed.
-- **`webhook`**: GitHub sends events directly to `:8646/github/{owner}/{repo}`. Zero-latency. Supports wildcard listeners (`pr=0`) that fire for any PR on the repo.
+### Prerequisites
 
-Both modes can coexist on the same listener.
+- Python 3.11+ (stdlib only for forgebot itself)
+- `claude` CLI installed and authenticated
+- `gh` CLI installed and authenticated
+- GitHub token with `repo` scope
 
-## Coalescing + serialization
+### Configuration
 
-GitHub fires many `check_run` events per CI run (one per job). pr-gateway coalesces identical signals within a 15-second trailing-edge window before dispatching. Additionally, only one dispatch runs per listener at a time — new signals that arrive while a handler is running are queued and flushed in a batch when it finishes.
-
-Signal cancellation rules:
-- `PUSHED` supersedes `CI_GREEN` and `CI_FAILED` (new commit invalidates previous CI state)
-- `CI_GREEN` and `CI_FAILED` supersede each other (latest result wins)
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `pr-gateway.py` | Main daemon (single-file, stdlib-only) |
-| `pr-gateway-ctl.sh` | start/stop/restart/status/log |
-| `wait-for-pr-update.sh` | Blocking PR poller for use in shell scripts |
-| `pr-gateway.service.example` | systemd unit template |
-
-## Requirements
-
-- Python 3.11+ (stdlib only — no pip dependencies)
-- `curl` and `gh` CLI (for `wait-for-pr-update.sh` only)
-- A GitHub token with `repo` scope
-
-## Setup
-
-### 1. GitHub token
+Create `.env` in the project directory:
 
 ```bash
-echo "ghp_yourtoken" > ~/.secrets/gh-token
-chmod 600 ~/.secrets/gh-token
+# GitHub token for the bot user (automated sessions use this)
+GH_BOT_TOKEN=ghp_...
+
+# JIRA API token (optional, for issue triage)
+JIRA_TOKEN=...
+
+# Webhook secrets (optional, for GitHub webhook mode)
+FORGEBOT_WEBHOOK_SECRET=...
 ```
 
-Or set `GH_TOKEN` in the environment.
-
-### 2. Secrets file
-
-Create a secrets file (do **not** commit this):
+### Start / Stop / Restart
 
 ```bash
-# ~/.secrets/pr-gateway.env
+# Start as a daemon (backgrounds itself, writes PID to forgebot.pid)
+python3 forgebot.py start
 
-# Shared secret for signing outbound webhook payloads
-# Generate with: python3 -c "import secrets; print(secrets.token_hex(32))"
-PR_GATEWAY_WEBHOOK_SECRET=your-shared-secret
+# Stop gracefully (waits for running sessions to finish)
+python3 forgebot.py stop
 
-# Per-repo GitHub webhook secrets (double-underscore = slash in repo name)
-WEBHOOK_SECRET_apache__maven=your-github-webhook-secret-for-apache-maven
-WEBHOOK_SECRET_owner__repo=your-github-webhook-secret-for-another-repo
+# Restart (stop + start)
+python3 forgebot.py restart
+
+# Run in foreground (for debugging)
+python3 forgebot.py
 ```
 
-### 3. Configure your webhook receiver
+The web UI is at **http://localhost:8747**.
 
-The outbound payload is signed with `X-Hub-Signature-256` using `PR_GATEWAY_WEBHOOK_SECRET`. Configure your receiver to validate that header with the same secret.
-
-**Example: Hermes Agent** (`config.yaml`):
-```yaml
-webhooks:
-  routes:
-    my-route:
-      secret: "your-shared-secret"   # must match PR_GATEWAY_WEBHOOK_SECRET
-      deliver: origin
-```
-
-### 4. Start the daemon
-
-```bash
-# Using the control script (loads secrets from SECRETS_FILE)
-SECRETS_FILE=~/.secrets/pr-gateway.env ./pr-gateway-ctl.sh start
-
-# Or with env vars directly
-PR_GATEWAY_WEBHOOK_SECRET=... PR_GATEWAY_TARGET_URL=http://localhost:8644 ./pr-gateway-ctl.sh start
-
-# Or run directly
-PR_GATEWAY_WEBHOOK_SECRET=... python3 pr-gateway.py
-```
-
-### 5. Register listeners
-
-```bash
-# Poll-based: watch apache/maven PR #1234, POST to the "my-route" endpoint
-curl -X POST http://localhost:8645/watch -H 'Content-Type: application/json' -d '{
-  "repo": "apache/maven",
-  "pr": 1234,
-  "route": "my-route",
-  "signals": ["*"],
-  "source": "poll",
-  "branch": "fix/my-branch",
-  "worktree": "/path/to/worktree",
-  "deliver": "origin"
-}'
-
-# Webhook-based wildcard: fire on any PR opened in owner/repo
-curl -X POST http://localhost:8645/watch -H 'Content-Type: application/json' -d '{
-  "repo": "owner/repo",
-  "pr": 0,
-  "route": "my-route",
-  "signals": ["OPENED", "PUSHED"],
-  "source": "webhook"
-}'
-```
-
-### 6. Set up GitHub webhooks (for webhook mode)
-
-In the GitHub repo settings → Webhooks → Add webhook:
-- **Payload URL**: `https://your-host.example.com/github/owner/repo`
-- **Content type**: `application/json`
-- **Secret**: the per-repo secret from `WEBHOOK_SECRET_owner__repo`
-- **Events**: Pull requests, Check runs, Pull request reviews, Issue comments
-
-## API reference
-
-### `POST /watch` — Register a listener
-
-```json
-{
-  "repo":     "owner/repo",
-  "pr":       123,
-  "route":    "my-route",
-  "signals":  ["*"],
-  "source":   "poll",
-  "branch":   "fix/my-branch",
-  "worktree": "/path/to/worktree",
-  "deliver":  "origin"
-}
-```
-
-`pr=0` + `source=webhook` = wildcard (fires for any PR on that repo).
-
-### `DELETE /watch/{owner}/{repo}/{pr}` — Remove all listeners for a PR
-
-### `DELETE /watch/{owner}/{repo}/{pr}/{route}` — Remove one specific listener
-
-### `GET /watches` — List active listeners (JSON)
-
-### `GET /history` — Recent event history ring buffer (500 entries, JSON)
-
-### `GET /ui` — Web dashboard
-
-### `POST /fire` — Manually inject a signal
-
-```json
-{"repo": "owner/repo", "pr": 123, "signal": "PUSHED"}
-```
-
-Useful for testing or manually re-triggering a handler.
-
-### `GET /settings` — Current runtime settings (JSON)
-
-Returns coalesce_window, agent_timeout, poll_interval (writable), plus read-only bind/port/auth info.
-
-### `POST /settings` — Update runtime-mutable settings
-
-```json
-{"coalesce_window": 30, "agent_timeout": 900, "poll_interval": 60}
-```
-
-Only `coalesce_window`, `agent_timeout`, and `poll_interval` are writable. Changes take effect immediately but are not persisted across restarts.
-
-### `POST /repo-secret` — Set a per-repo webhook secret at runtime
-
-```json
-{"repo": "owner/repo", "secret": "your-secret"}
-```
-
-## Environment variables
+### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PR_GATEWAY_WEBHOOK_SECRET` | *(required)* | Shared secret for signing outbound payloads (`X-Hub-Signature-256`) |
-| `PR_GATEWAY_TARGET_URL` | `http://localhost:8644` | Base URL of the webhook receiver |
-| `PR_GATEWAY_PORT` | `8645` | Internal API port |
-| `PR_GATEWAY_GH_PORT` | `8646` | Public GitHub webhook receiver port |
-| `PR_GATEWAY_API_BIND` | `0.0.0.0` | Bind interface for the internal API server |
-| `PR_GATEWAY_GH_BIND` | `0.0.0.0` | Bind interface for the GitHub webhook receiver |
-| `PR_GATEWAY_POLL_INTERVAL` | `30` | GitHub poll interval in seconds |
-| `PR_GATEWAY_COALESCE_WINDOW` | `15` | Coalesce window in seconds (trailing-edge timer before dispatch) |
-| `PR_GATEWAY_AGENT_TIMEOUT` | `600` | Agent timeout in seconds (listener unlocked after this) |
-| `PR_GATEWAY_BASIC_AUTH` | *(empty = disabled)* | Optional HTTP Basic Auth for the internal API (`user:password`) |
-| `GH_TOKEN` | *(from `GH_TOKEN_FILE`)* | GitHub API token |
-| `GH_TOKEN_FILE` | `~/.secrets/gh-token` | Path to file containing the GitHub token |
-| `WEBHOOK_SECRET_owner__repo` | *(falls back to `PR_GATEWAY_WEBHOOK_SECRET`)* | Per-repo GitHub webhook secret |
+| `FORGEBOT_PORT` | `8747` | HTTP server port |
+| `FORGEBOT_BIND` | `0.0.0.0` | Bind address |
+| `FORGEBOT_MAX_WORKERS` | `2` | Max concurrent Claude sessions |
+| `FORGEBOT_BOT_USER` | `gnodet-bot` | GitHub username for the bot |
+| `FORGEBOT_COALESCE_WINDOW` | `15` | Signal coalesce window (seconds) |
+| `FORGEBOT_GH_PORT` | `8646` | GitHub webhook receiver port |
+| `FORGEBOT_WORKTREE_DIR` | `~/.forgebot/worktrees` | Git worktree directory |
 
-## systemd
+## Project Structure
 
-Copy and adapt `pr-gateway.service.example`:
+### Core
 
-```bash
-cp pr-gateway.service.example ~/.config/systemd/user/pr-gateway.service
-# Edit paths and secrets
-systemctl --user daemon-reload
-systemctl --user enable --now pr-gateway
+| File | Purpose |
+|------|---------|
+| `forgebot.py` | Main daemon — everything in one file |
+| `forgebot-ui.html` | Web UI (hot-reloaded on change) |
+| `.env` | Environment variables (not committed) |
+
+### State Files (auto-generated, gitignored)
+
+| File | Purpose |
+|------|---------|
+| `forgebot.db` | SQLite — session history, output logs, cost tracking |
+| `forgebot.pid` | Daemon PID |
+| `forgebot.log` | Log file |
+| `forgebot-pr-cache.json` | Cached PR data from GitHub GraphQL |
+| `forgebot-registry.json` | Active PR watchers and listener state |
+| `forgebot-jira-state.json` | JIRA triage state |
+
+### Configuration Files (editable via UI Settings)
+
+| File | Purpose |
+|------|---------|
+| `forgebot-actions.json` | Action definitions (prompt, model, priority, turns) |
+| `forgebot-dispatch-rules.json` | Signal → action routing rules |
+| `forgebot-rules.json` | Prompt templates (overrides defaults) |
+| `forgebot-projects.json` | Project → repo mappings |
+| `forgebot-worktrees.json` | Managed git worktrees |
+| `forgebot-crons.json` | Scheduled tasks |
+
+### Skills
+
+Claude Code skills used by forgebot sessions, located in `claude/skills/`:
+
+| Skill | Used By |
+|-------|---------|
+| `oss-helper/review-pr` | Review action |
+| `oss-helper/fix-ci-errors` | CI_FAILED signal |
+| `oss-helper/address-review` | CHANGES_REQUESTED, NEW_COMMENTS |
+| `oss-helper/backport-pr` | Backport action |
+| `oss-helper/merge-pr` | Merge action |
+| `oss-helper/fix-issue` | Fix JIRA/GitHub issues |
+
+### Scripts
+
+| File | Purpose |
+|------|---------|
+| `scripts/jira-reconcile.py` | Sync JIRA issue state |
+| `scripts/triage-prs.py` | Batch PR triage |
+| `scripts/prune-worktrees.py` | Clean up stale git worktrees |
+| `scripts/review-loop.sh` | Batch review runner |
+
+## API
+
+### Sessions
+
 ```
+GET  /api/sessions              List all sessions
+POST /api/sessions              Create a new session
+POST /api/sessions/:id/send     Send input to a running session
+POST /api/sessions/:id/kill     Kill a running session
+GET  /api/sessions/:id/stream   SSE stream of session output
+```
+
+### Jobs
+
+```
+POST /api/jobs                  Enqueue a job
+GET  /api/jobs                  List queued jobs
+```
+
+### PR Watchers
+
+```
+GET  /api/watches               List active PR watchers
+POST /api/watch                 Register a PR watcher
+POST /api/babysit               Register a babysit watcher (shortcut)
+POST /api/fire                  Manually inject a signal
+```
+
+### Gateway Control
+
+```
+GET  /api/gateway               Gateway status
+GET  /api/history               Signal event history
+POST /api/pause                 Pause signal dispatch (buffer signals)
+POST /api/resume                Resume dispatch (flush buffered)
+GET  /api/settings              Current settings
+GET  /api/costs                 Cost analytics
+```
+
+## How Signal Dispatch Works
+
+1. **Detection**: GitHub events arrive via polling (every 30s, ETag-conditional) or webhooks
+2. **Translation**: Raw events are translated into signals (`check_run` → `CI_GREEN`/`CI_FAILED`)
+3. **Coalescing**: Identical signals within a 15s window are merged; cancellation rules apply
+4. **Rule matching**: Dispatch rules match signal + repo to an action
+5. **Queueing**: A job is enqueued with the action's priority
+6. **Dispatch**: The worker pool picks the highest-priority job and spawns a Claude Code session
+7. **Execution**: The session runs with the action's prompt, model, and turn limit in a git worktree
+8. **Cleanup**: Session output is stored in SQLite; worktree is cleaned up
 
 ## License
 

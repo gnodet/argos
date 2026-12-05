@@ -1,24 +1,27 @@
-# Runtime files — never commit these
-pr-gateway.pid
-pr-gateway.log
-pr-gateway-registry.json
+# Runtime files
+*.pid
+*.log
 *.env
 .secrets/
 
-# ETag state files (created by wait-for-pr-update.sh)
-.wait-pr-*
+# Runtime state / data
+forgebot.db
+forgebot-pr-cache.json
+forgebot-jira-state.json
+forgebot-registry.json
+forgebot-worktrees.json
+.review-state/
+cron-logs/
+
+# Claude config (runtime) — keep skills only
+claude/*
+!claude/skills/
+
+# Separate repos
+weekly-digest/
 
 # Python
 __pycache__/
 *.pyc
 *.pyo
 .venv/
-
-# OSS Cockpit runtime
-.oss-cockpit-state.json
-oss-cockpit.pid
-oss-cockpit.log
-
-# JIRA Dashboard runtime
-jira-dashboard.pid
-jira-dashboard.log
