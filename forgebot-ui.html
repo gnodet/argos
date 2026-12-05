@@ -17,6 +17,7 @@
   <h1>ForgeBot</h1>
   <div class="main-tabs" style="border:none;padding:0;margin-left:1.5rem">
     <div class="main-tab active" data-pane="projects" onclick="switchMainTab(this)">Projects</div>
+    <div class="main-tab" data-pane="issues" onclick="switchMainTab(this)">Issues</div>
     <div class="main-tab" data-pane="chat" onclick="switchMainTab(this)">Chat</div>
     <div class="main-tab" data-pane="jobs" onclick="switchMainTab(this)">Jobs</div>
     <div class="main-tab" data-pane="gateway" onclick="switchMainTab(this)">Gateway</div>
@@ -25,6 +26,23 @@
     <div class="main-tab" data-pane="costs" onclick="switchMainTab(this)">Costs</div>
     <div class="main-tab" data-pane="worktrees" onclick="switchMainTab(this)">Worktrees</div>
     <div class="main-tab" data-pane="settings" onclick="switchMainTab(this)">Settings</div>
+  </div>
+  <div class="main-tabs-mobile" id="main-tabs-mobile">
+    <button class="main-tab-mobile-btn" onclick="toggleMobileNav(event)">
+      <span id="main-tab-mobile-label">Projects</span> ▾
+    </button>
+    <div class="main-tab-mobile-dropdown" id="main-tab-mobile-dropdown">
+      <div class="main-tab-mobile-item" data-pane="projects" onclick="switchMainTab(document.querySelector('[data-pane=projects]'))">Projects</div>
+      <div class="main-tab-mobile-item" data-pane="issues" onclick="switchMainTab(document.querySelector('[data-pane=issues]'))">Issues</div>
+      <div class="main-tab-mobile-item" data-pane="chat" onclick="switchMainTab(document.querySelector('[data-pane=chat]'))">Chat</div>
+      <div class="main-tab-mobile-item" data-pane="jobs" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'))">Jobs</div>
+      <div class="main-tab-mobile-item" data-pane="gateway" onclick="switchMainTab(document.querySelector('[data-pane=gateway]'))">Gateway</div>
+      <div class="main-tab-mobile-item" data-pane="crons" onclick="switchMainTab(document.querySelector('[data-pane=crons]'))">Crons</div>
+      <div class="main-tab-mobile-item" data-pane="triage" onclick="switchMainTab(document.querySelector('[data-pane=triage]'))">Triage</div>
+      <div class="main-tab-mobile-item" data-pane="costs" onclick="switchMainTab(document.querySelector('[data-pane=costs]'))">Costs</div>
+      <div class="main-tab-mobile-item" data-pane="worktrees" onclick="switchMainTab(document.querySelector('[data-pane=worktrees]'))">Worktrees</div>
+      <div class="main-tab-mobile-item" data-pane="settings" onclick="switchMainTab(document.querySelector('[data-pane=settings]'))">Settings</div>
+    </div>
   </div>
   <span style="margin-left:auto;font-size:.7rem;color:var(--fg3)" id="worker-status"></span>
 </div>
@@ -36,11 +54,12 @@
   <div class="pane active" id="pane-projects">
     <div class="proj-tabs" id="proj-tabs"></div>
     <div class="proj-filters">
+      <button class="pf-search-toggle" onclick="togglePFSearch()" title="Search">🔍</button>
       <input type="text" id="pf-search" placeholder="Filter by title, author, branch..." oninput="renderProjectPRs()">
       <div style="margin-left:auto;display:flex;gap:.5rem;align-items:center">
         <span id="pf-watch-btn"></span>
         <span id="pf-count" style="font-size:.75rem;color:var(--fg3)"></span>
-        <span style="display:inline-flex;gap:1px;margin-left:.5rem">
+        <span class="pf-view-toggle" style="display:inline-flex;gap:1px;margin-left:.5rem">
           <button id="pf-view-cards" onclick="setPRView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
           <button id="pf-view-table" onclick="setPRView('table')" title="Table view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
         </span>
@@ -52,19 +71,48 @@
     </div>
   </div>
 
-  <!-- Chat pane -->
-  <div class="pane" id="pane-chat" style="flex-direction:row">
-    <div class="chat-sidebar">
-      <div class="sidebar-tabs">
-        <div class="sidebar-tab active" onclick="filterSessions('')">All</div>
-        <div class="sidebar-tab" onclick="filterSessions('running')">Active</div>
-        <div class="sidebar-tab" onclick="filterSessions('done')">Done</div>
+  <!-- Issues pane -->
+  <div class="pane" id="pane-issues">
+    <div class="issues-toolbar">
+      <div class="issues-repo-tabs" id="issues-repo-tabs"></div>
+      <div class="issues-filters">
+        <select id="issues-state-filter" onchange="loadIssues()" title="Issue state">
+          <option value="OPEN">Open</option>
+          <option value="CLOSED">Closed</option>
+          <option value="ALL">All</option>
+        </select>
+        <input type="text" id="issues-label-filter" placeholder="Label filter..." oninput="renderIssues()" style="width:140px">
+        <input type="text" id="issues-search" placeholder="Search title..." oninput="renderIssues()" style="width:180px">
+        <button onclick="loadIssues(true)" title="Refresh issues" style="padding:.3rem .6rem">↻</button>
       </div>
+    </div>
+    <div class="issues-content" id="issues-content">
+      <div class="chat-empty">Select a repo to view issues.</div>
+    </div>
+  </div>
+
+  <!-- Chat pane -->
+  <div class="pane" id="pane-chat">
+    <div class="chat-sidebar">
+      <div class="sidebar-toolbar">
+        <div class="sidebar-tabs">
+          <div class="sidebar-tab active" onclick="filterSessions('')">All</div>
+          <div class="sidebar-tab" onclick="filterSessions('running')">Active</div>
+          <div class="sidebar-tab" onclick="filterSessions('done')">Done</div>
+          <div class="sidebar-tab" onclick="filterSessions('starred')">⭐</div>
+        </div>
+        <button class="sidebar-group-btn" id="chat-group-btn" onclick="toggleChatGrouping()" title="Group by project">≡</button>
+      </div>
+      <div class="sidebar-stats" id="sidebar-stats"></div>
       <div class="session-list" id="session-list"></div>
       <button class="new-session-btn" onclick="openNewSessionModal()">+ New Session</button>
     </div>
     <div class="chat-resizer" id="chat-resizer"></div>
-    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <div class="chat-main">
+      <div class="chat-back-bar" id="chat-back-bar">
+        <button class="chat-back-btn" onclick="chatGoBack()">← Back</button>
+        <span class="chat-back-title" id="chat-back-title"></span>
+      </div>
       <div class="chat-session-bar" id="chat-session-bar"></div>
       <div class="chat-messages" id="chat-messages">
         <div class="chat-empty">Select a session or create a new one</div>

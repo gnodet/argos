@@ -499,6 +499,41 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 "content": _ENV_FILE.read_text() if _ENV_FILE.is_file() else "",
             })
 
+        elif path == "/api/issues":
+            qs = parse_qs(urlparse(self.path).query)
+            repo = qs.get("repo", [""])[0]
+            state_param = qs.get("state", ["open"])[0].upper()
+            label = qs.get("label", [""])[0]
+            limit = int(qs.get("limit", ["50"])[0])
+            force = qs.get("fresh", ["0"])[0] == "1"
+            # state_param: OPEN, CLOSED, or ALL (both)
+            if state_param == "ALL":
+                states = ["OPEN", "CLOSED"]
+            elif state_param in ("OPEN", "CLOSED"):
+                states = [state_param]
+            else:
+                states = ["OPEN"]
+            if repo:
+                issues = github.fetch_issues(repo, states=states, label=label,
+                                              limit=limit, force=force)
+                _json_resp(self, 200, {"repo": repo, "issues": issues})
+            else:
+                # Return issues for all repos across all projects
+                all_results = []
+                seen_repos: set[str] = set()
+                with github._projects_lock:
+                    projects = list(github._projects)
+                for proj in projects:
+                    for r in proj.get("repos", []):
+                        if r in seen_repos:
+                            continue
+                        seen_repos.add(r)
+                        issues = github.fetch_issues(r, states=states, label=label,
+                                                      limit=limit, force=force)
+                        all_results.append({"repo": r, "project": proj["name"],
+                                            "issues": issues})
+                _json_resp(self, 200, {"projects": all_results})
+
         elif path == "/health":
             _json_resp(self, 200, {
                 "status": "ok",
@@ -980,6 +1015,72 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             )
             _json_resp(self, 201, {"ok": True, "job_id": job_id})
 
+        elif path == "/api/issues/enqueue":
+            body = _read_body(self)
+            if body is None:
+                _json_resp(self, 400, {"error": "invalid JSON"})
+                return
+            repo = body.get("repo", "")
+            issue_number = int(body.get("number", 0))
+            action = body.get("action", "implement")  # "implement" | "discuss"
+            if not repo or not issue_number:
+                _json_resp(self, 400, {"error": "repo and number are required"})
+                return
+            title = body.get("title", f"Issue #{issue_number}")
+            issue_url = f"https://github.com/{repo}/issues/{issue_number}"
+            branch = f"fix/gh-{issue_number}"
+            if action == "discuss":
+                # Queue a Hermes agent (via jobs) with a discussion prompt
+                prompt = (
+                    f"Discuss GitHub issue #{issue_number} on {repo}: {title}\n\n"
+                    f"Issue URL: {issue_url}\n\n"
+                    f"Read the issue carefully. Post a thoughtful comment on GitHub summarising "
+                    f"your analysis: root cause (if a bug), proposed approach (if a feature), "
+                    f"effort estimate, and any risks or open questions."
+                )
+                job_id = queue.enqueue_job(
+                    job_type="discuss-issue",
+                    repo=repo,
+                    pr=0,
+                    branch="",
+                    prompt=prompt,
+                    meta={"issue_number": issue_number, "issue_url": issue_url,
+                          "title": title, "action": "discuss"},
+                )
+            else:
+                # Implement: queue a fix-issue job on a fresh branch
+                action_def = queue._get_action("fix-issue")
+                if action_def and action_def.get("prompt"):
+                    # Use the fix-issue action template adapted for GH issues
+                    prompt = (
+                        f"Fix GitHub issue #{issue_number} on {repo}: {title}\n\n"
+                        f"Issue URL: {issue_url}\n\n"
+                        f"You are already on branch {branch}. Do NOT create a new branch — "
+                        f"work on this branch directly.\n\n"
+                        f"Before starting: search GitHub for existing PRs mentioning this issue "
+                        f"using `gh search prs \"#{issue_number}\" --repo {repo}`. "
+                        f"If a PR already exists (open or merged), skip the fix and exit.\n\n"
+                        f"Use the oss-helper/fix-issue skill."
+                    )
+                else:
+                    prompt = (
+                        f"Fix GitHub issue #{issue_number} on {repo}: {title}\n\n"
+                        f"Issue URL: {issue_url}"
+                    )
+                job_id = queue.enqueue_job(
+                    job_type="fix-issue",
+                    repo=repo,
+                    pr=0,
+                    branch=branch,
+                    prompt=prompt,
+                    meta={"issue_number": issue_number, "issue_url": issue_url,
+                          "title": title, "action": "implement"},
+                )
+            # Invalidate issue cache so the UI can pick up any state changes
+            github.invalidate_issues_cache(repo)
+            _json_resp(self, 201, {"ok": True, "job_id": job_id,
+                                   "action": action, "branch": branch if action == "implement" else ""})
+
         elif path == "/api/jobs/cancel":
             body = _read_body(self)
             if body is None:
@@ -1091,7 +1192,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if not proj:
                 _json_resp(self, 404, {"error": f"project '{project_name}' not found"})
                 return
-            sigs = body.get("signals", ["REVIEW_REQUESTED", "CI_GREEN", "LABELED"])
+            sigs = body.get("signals", ["*"])
             results = []
             for repo in proj.get("repos", []):
                 ok, msg = signals.add_watch({"repo": repo, "pr": 0, "route": "forgebot", "signals": sigs})

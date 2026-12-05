@@ -1,5 +1,46 @@
 let currentSession = null;
 let sessions = [];
+// --- Chat UX state ---
+let _chatGrouped = localStorage.getItem('chatGrouped') === '1';
+let _chatStarred = new Set(JSON.parse(localStorage.getItem('chatStarred') || '[]'));
+let _chatSeen = JSON.parse(localStorage.getItem('chatSeen') || '{}');  // id -> last_seen_ts
+function _saveChatStarred() { localStorage.setItem('chatStarred', JSON.stringify([..._chatStarred])); }
+function _saveChatSeen() { localStorage.setItem('chatSeen', JSON.stringify(_chatSeen)); }
+function _isChatUnread(s) {
+  if (!s.updated_at && !s.finished_at && !s.created_at) return false;
+  const ts = s.updated_at || s.finished_at || s.created_at || 0;
+  return (_chatSeen[s.id] || 0) < ts;
+}
+function _markSeen(id) {
+  _chatSeen[id] = Math.floor(Date.now() / 1000);
+  _saveChatSeen();
+}
+function toggleChatGrouping() {
+  _chatGrouped = !_chatGrouped;
+  localStorage.setItem('chatGrouped', _chatGrouped ? '1' : '0');
+  document.getElementById('chat-group-btn').classList.toggle('active', _chatGrouped);
+  renderSessionList();
+}
+function toggleStar(id, e) {
+  e.stopPropagation();
+  if (_chatStarred.has(id)) _chatStarred.delete(id);
+  else _chatStarred.add(id);
+  _saveChatStarred();
+  renderSessionList();
+}
+// Mobile: go back to list
+function chatGoBack() {
+  document.getElementById('pane-chat').classList.remove('chat-view-open');
+  currentSession = null;
+  renderSessionList();
+  updateHash();
+}
+// Open chat view on mobile (called by selectSession)
+function _openChatView(title) {
+  document.getElementById('pane-chat').classList.add('chat-view-open');
+  const bt = document.getElementById('chat-back-title');
+  if (bt) bt.textContent = title || '';
+}
 let eventSource = null;
 let _sseReconnecting = false;
 let notifSource = null;
@@ -22,27 +63,48 @@ async function api(path, opts = {}) {
 
 // --- Session list ---
 async function loadSessions() {
-  const params = statusFilter ? `?status=${statusFilter}` : '';
+  const params = (statusFilter && statusFilter !== 'starred') ? `?status=${statusFilter}` : '';
   sessions = await api('/sessions' + params);
   renderSessionList();
+  renderSidebarStats();
 }
 
-function renderSessionList() {
-  const el = document.getElementById('session-list');
-  el.innerHTML = sessions.map(s => {
-    const active = currentSession?.id === s.id ? ' active' : '';
-    const cost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(2)}` : '';
-    const age = formatAge(s.created_at);
-    const ctxPct = s.context_window > 0 ? Math.round((s.context_tokens || 0) / s.context_window * 100) : 0;
-    const ctxColor = ctxPct > 80 ? 'var(--red)' : ctxPct > 50 ? 'var(--yellow)' : 'var(--accent)';
-    const modelShort = (s.model || '').replace('claude-','').replace('[1m]',' 1M');
-    const modeIcon = s.job_id ? '' : '<span title="interactive" style="font-size:.6rem">⚡</span> ';
-    const inputIcon = s.stop_reason === 'needs_input' ? '<span title="waiting for input" style="font-size:.6rem;color:var(--purple)">⏳</span> ' : '';
-    return `<div class="session-item${active}" onclick="selectSession('${s.id}')">
+function renderSidebarStats() {
+  const el = document.getElementById('sidebar-stats');
+  if (!el) return;
+  const src = sessions;
+  const running = src.filter(s => s.status === 'running').length;
+  const done = src.filter(s => s.status === 'done').length;
+  const totalCost = src.reduce((sum, s) => sum + (s.cost_usd || 0), 0);
+  const unread = src.filter(s => _isChatUnread(s)).length;
+  el.innerHTML = `
+    <span class="sidebar-stat" title="Running sessions"><span class="s-val running">${running}</span> running</span>
+    <span class="sidebar-stat" title="Done sessions"><span class="s-val done">${done}</span> done</span>
+    ${totalCost > 0 ? `<span class="sidebar-stat" title="Total cost"><span class="s-val cost">$${totalCost.toFixed(2)}</span></span>` : ''}
+    ${unread > 0 ? `<span class="sidebar-stat" title="Unread sessions"><span class="s-val" style="color:var(--accent)">${unread}</span> unread</span>` : ''}
+  `;
+}
+
+function _sessionItemHtml(s, compact) {
+  const active = currentSession?.id === s.id ? ' active' : '';
+  const cost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(2)}` : '';
+  const age = formatAge(s.created_at);
+  const ctxPct = s.context_window > 0 ? Math.round((s.context_tokens || 0) / s.context_window * 100) : 0;
+  const ctxColor = ctxPct > 80 ? 'var(--red)' : ctxPct > 50 ? 'var(--yellow)' : 'var(--accent)';
+  const modelShort = (s.model || '').replace('claude-','').replace('[1m]',' 1M');
+  const modeIcon = s.job_id ? '' : '<span title="interactive" style="font-size:.6rem">⚡</span> ';
+  const inputIcon = s.stop_reason === 'needs_input' ? '<span title="waiting for input" style="font-size:.6rem;color:var(--purple)">⏳</span> ' : '';
+  const isStarred = _chatStarred.has(s.id);
+  const isUnread = _isChatUnread(s);
+  const repoShort = s.repo ? s.repo.split('/').pop() : '';
+  const repoTag = !compact && s.repo ? `<span style="font-size:.65rem;color:var(--fg3)">${repoShort}${s.pr ? '#'+s.pr : ''}</span>` : '';
+  return `<div class="session-item${active}" onclick="selectSession('${s.id}')">
+    ${isUnread ? '<div class="session-unread-dot" title="Unread"></div>' : ''}
+    <div class="session-item-main">
       <div class="title"><span class="status-dot ${s.status}"></span> ${modeIcon}${inputIcon}${escHtml((s.original_prompt || s.prompt).slice(0, 60))}</div>
       <div class="meta">
         <span class="type-badge ${s.type}">${s.type}</span>
-        ${s.repo && s.pr ? `<a href="#pr/${s.repo}/${s.pr}" style="color:var(--fg2);font-size:.68rem" onclick="event.stopPropagation()">${s.repo.split('/').pop()}#${s.pr}</a>` : s.repo ? `<span style="font-size:.68rem">${s.repo.split('/').pop()}</span>` : ''}
+        ${repoTag}
         ${cost ? `<span>${cost}</span>` : ''}
         ${modelShort ? `<span style="font-size:.65rem;color:var(--fg3)">${modelShort}</span>` : ''}
         <span>${age}</span>
@@ -51,14 +113,72 @@ function renderSessionList() {
         <div style="flex:1;height:3px;background:var(--bg3);border-radius:2px"><div style="width:${ctxPct}%;height:100%;background:${ctxColor};border-radius:2px"></div></div>
         <span style="font-size:.6rem;color:${ctxColor}">${ctxPct}%</span>
       </div>` : ''}
+    </div>
+    <button class="session-star${isStarred ? ' starred' : ''}" onclick="toggleStar('${s.id}',event)" title="${isStarred ? 'Unstar' : 'Star this session'}">★</button>
+  </div>`;
+}
+
+function renderSessionList() {
+  const el = document.getElementById('session-list');
+  // Apply filter
+  let src = sessions;
+  if (statusFilter === 'starred') src = src.filter(s => _chatStarred.has(s.id));
+  // Starred float to top within any grouping
+  const starred = src.filter(s => _chatStarred.has(s.id));
+  const rest = src.filter(s => !_chatStarred.has(s.id));
+  src = [...starred, ...rest];
+
+  if (!_chatGrouped) {
+    el.innerHTML = src.map(s => _sessionItemHtml(s, false)).join('');
+    return;
+  }
+  // Group by project (repo)
+  const groups = new Map(); // repo -> sessions[]
+  for (const s of src) {
+    const key = s.repo || '(no project)';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  // Sort groups: repos with running sessions first, then by count
+  const sortedGroups = [...groups.entries()].sort((a, b) => {
+    const aRunning = a[1].some(s => s.status === 'running') ? 1 : 0;
+    const bRunning = b[1].some(s => s.status === 'running') ? 1 : 0;
+    if (bRunning !== aRunning) return bRunning - aRunning;
+    return b[1].length - a[1].length;
+  });
+  const groupStates = JSON.parse(localStorage.getItem('chatGroupStates') || '{}');
+  let html = '';
+  for (const [repo, grpSessions] of sortedGroups) {
+    const isCollapsed = groupStates[repo] === 'collapsed';
+    const totalCost = grpSessions.reduce((s, x) => s + (x.cost_usd || 0), 0);
+    const hasRunning = grpSessions.some(s => s.status === 'running');
+    const repoLabel = repo.includes('/') ? repo.split('/').pop() : repo;
+    const costHtml = totalCost > 0 ? `<span class="grp-cost">$${totalCost.toFixed(2)}</span>` : '';
+    const runningDot = hasRunning ? `<span class="status-dot running" style="margin-right:.2rem"></span>` : '';
+    html += `<div class="session-group-header${isCollapsed ? ' collapsed' : ''}" onclick="toggleSessionGroup('${escHtml(repo)}')">
+      <span class="grp-toggle">▼</span>${runningDot}<span title="${escHtml(repo)}">${escHtml(repoLabel)}</span>${costHtml}<span class="grp-count">${grpSessions.length}</span>
+    </div>
+    <div class="session-group-body${isCollapsed ? ' collapsed' : ''}">
+      ${grpSessions.map(s => _sessionItemHtml(s, true)).join('')}
     </div>`;
-  }).join('');
+  }
+  el.innerHTML = html;
+}
+
+function toggleSessionGroup(repo) {
+  const states = JSON.parse(localStorage.getItem('chatGroupStates') || '{}');
+  states[repo] = states[repo] === 'collapsed' ? 'open' : 'collapsed';
+  localStorage.setItem('chatGroupStates', JSON.stringify(states));
+  renderSessionList();
 }
 
 function filterSessions(status) {
   statusFilter = status;
-  document.querySelectorAll('.sidebar-tab').forEach((t, i) => {
-    t.classList.toggle('active', (status === '' && i === 0) || (status === 'running' && i === 1) || (status === 'done' && i === 2));
+  document.querySelectorAll('.sidebar-tab').forEach(t => {
+    const tabStatus = t.textContent.trim() === 'All' ? '' :
+                      t.textContent.trim() === 'Active' ? 'running' :
+                      t.textContent.trim() === 'Done' ? 'done' : 'starred';
+    t.classList.toggle('active', tabStatus === status);
   });
   loadSessions();
 }
@@ -67,7 +187,9 @@ function filterSessions(status) {
 async function selectSession(id) {
   if (eventSource) { eventSource.close(); eventSource = null; }
   currentSession = await api(`/sessions/${id}`);
+  _markSeen(id);
   renderSessionList();
+  renderSidebarStats();
   renderChat();
   const inputArea = document.getElementById('chat-input-area');
   const chatInput = document.getElementById('chat-input');
@@ -93,6 +215,9 @@ async function selectSession(id) {
       models.filter(m => m.id !== curModel).map(m => `<option value="${escHtml(m.id)}">${escHtml(m.label || m.id)}</option>`).join('');
   }
   if (currentSession.status === 'running') subscribeSSE(id);
+  // Mobile: switch to chat view
+  const title = (currentSession.original_prompt || currentSession.prompt || '').slice(0, 60);
+  _openChatView(title);
   switchMainTab(document.querySelector('[data-pane="chat"]'));
   updateHash();
 }
@@ -874,13 +999,29 @@ function _renderJobsTable(jobs, totalJobs) {
 }
 
 // --- Tab switching + URL routing ---
+function toggleMobileNav(e) {
+  e.stopPropagation();
+  document.getElementById('main-tab-mobile-dropdown').classList.toggle('open');
+}
+document.addEventListener('click', () => {
+  document.getElementById('main-tab-mobile-dropdown')?.classList.remove('open');
+});
+
 function switchMainTab(el, skipHash) {
   document.querySelectorAll('.main-tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
   el.classList.add('active');
   const pane = el.dataset.pane;
   document.getElementById('pane-' + pane).classList.add('active');
+  // Update mobile nav label + active item
+  const label = document.getElementById('main-tab-mobile-label');
+  if (label) label.textContent = el.textContent.trim();
+  document.querySelectorAll('.main-tab-mobile-item').forEach(i => {
+    i.classList.toggle('active', i.dataset.pane === pane);
+  });
+  document.getElementById('main-tab-mobile-dropdown')?.classList.remove('open');
   if (pane === 'projects') loadProjects();
+  if (pane === 'issues') initIssuesPane();
   if (pane === 'costs') loadCosts();
   if (pane === 'jobs') loadJobs();
   if (pane === 'gateway') loadGateway();
@@ -1155,6 +1296,21 @@ function renderProjectTabs() {
     }
   }
 
+  // Mobile: render a compact <select> dropdown instead of a tab row
+  if (window.innerWidth <= 640) {
+    const loadingMark = anyLoading ? ' ⟳' : '';
+    const opts = [`<option value="__all__"${activeProject==='__all__'?' selected':''}>All (${allTotal})${loadingMark}</option>`]
+      .concat(repoInfos.map(r => {
+        const sel = activeProject === r.repo ? ' selected' : '';
+        const watched = watchedRepos.has(r.repo) ? ' 👁' : '';
+        const loading = r.loading ? ' ⟳' : '';
+        return `<option value="${escHtml(r.repo)}"${sel}>${escHtml(r.short)}${watched} (${r.count})${loading}</option>`;
+      }));
+    el.innerHTML = `<select class="proj-mobile-select" onchange="activeProject=this.value;renderProjectTabs();renderProjectPRs();updateHash()">${opts.join('')}</select>`;
+    if (anyLoading) setTimeout(loadProjects, 3000);
+    return;
+  }
+
   el.innerHTML =
     `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="activeProject='__all__';renderProjectTabs();renderProjectPRs();updateHash()">
       All <span class="count">${allTotal}</span>${allDot}
@@ -1248,6 +1404,18 @@ function getFilteredPRs() {
 let prViewMode = 'table';
 _colFilterCallbacks['pr-table'] = () => renderProjectPRs();
 
+function togglePFSearch() {
+  const bar = document.querySelector('.proj-filters');
+  const open = bar.classList.toggle('pf-search-open');
+  if (open) {
+    document.getElementById('pf-search').focus();
+  } else {
+    const inp = document.getElementById('pf-search');
+    inp.value = '';
+    renderProjectPRs();
+  }
+}
+
 function setPRView(mode) {
   prViewMode = mode;
   document.getElementById('pf-view-cards').style.background = mode === 'cards' ? 'var(--bg3)' : 'var(--bg)';
@@ -1278,7 +1446,8 @@ function renderProjectPRs() {
     el.innerHTML = '<div class="chat-empty">No PRs match filters</div>';
     return;
   }
-  if (prViewMode === 'table') {
+  const useTable = prViewMode === 'table' && window.innerWidth >= 900;
+  if (useTable) {
     el.innerHTML = renderPRTable(prs);
   } else {
     el.innerHTML = prs.map(pr => renderPRCard(pr)).join('');
@@ -1430,18 +1599,24 @@ function renderPRCard(pr) {
         <span class="pr-repo-badge">${escHtml(repoShort)}</span>
         <span class="popup-card">${escHtml(pr.repo)}</span>
       </span>
-      <span class="pr-title" style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">${escHtml(pr.title)}</span>
       <span class="pr-ci ${ciClass}">${ciLabel}</span>
       ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
     </div>
+    <div class="pr-title-line" style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">${escHtml(pr.title)}</div>
+    <div class="pr-status-inline">
+      <span class="pr-si-ci ${ciClass}" title="CI">${{success:'✅',failure:'❌',pending:'⏳',none:'—'}[ciClass]} CI</span>
+      <span class="pr-si-sep">·</span>
+      ${reviewBadges ? `<span class="pr-si-reviews" title="Reviews">${reviewBadges}</span><span class="pr-si-sep">·</span>` : ''}
+      <span class="pr-si-threads ${threads>0?'has-threads':''}" title="Unresolved threads">${threads>0?`💬 ${threads}`:'💬 —'}</span>
+      <span class="pr-si-sep">·</span>
+      <span class="pr-si-merge" title="Mergeable">${pr.mergeable==='MERGEABLE'?'<span style="color:var(--green)">⬆ Merge</span>':pr.mergeable==='CONFLICTING'?'<span style="color:var(--red)">⚠ Conflict</span>':'<span style="color:var(--fg3)">⬆ ?</span>'}</span>
+    </div>
     <div class="pr-meta">
-      <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
       <span>${escHtml(pr.author)}</span>
+      <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
       <span class="pr-stats"><span class="add">+${pr.additions}</span> <span class="del">-${pr.deletions}</span> ${pr.changed_files} files</span>
       <span>${updatedAgo}</span>
       ${labels ? '<span class="pr-labels">'+labels+'</span>' : ''}
-      ${threadsBadge}
-      ${reviewBadges ? '<span>'+reviewBadges+'</span>' : ''}
     </div>
     ${sessionHtml}
     ${pendingHtml}
@@ -1976,7 +2151,7 @@ async function unwatchProject(name) {
 }
 
 async function watchRepo(repo) {
-  const r = await api('/watch', { method: 'POST', body: { repo, pr: 0, route: 'forgebot', signals: ['REVIEW_REQUESTED', 'CI_GREEN', 'LABELED'] } });
+  const r = await api('/watch', { method: 'POST', body: { repo, pr: 0, route: 'forgebot', signals: ['*'] } });
   if (r.ok) {
     showToast('Watching ' + repo.split('/').pop(), 'green');
     await loadWatches();
@@ -3762,7 +3937,16 @@ window.addEventListener('beforeunload', () => {
   if (notifSource) { notifSource.close(); notifSource = null; }
 });
 
+// Auto-switch table↔cards when window is resized
+let _resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(() => renderProjectPRs(), 150);
+});
+
 // --- Init ---
+// Restore chat group button state
+document.getElementById('chat-group-btn')?.classList.toggle('active', _chatGrouped);
 loadSessions();
 api('/models').then(m => { modelsData = m; });
 api('/actions').then(a => { actionsData = a || []; updateActionBadgeStyles(); });
@@ -3780,3 +3964,208 @@ async function updateHeaderStats() {
 }
 updateHeaderStats();
 setInterval(updateHeaderStats, 5000);
+
+// =========================================================
+// Issues Pane
+// =========================================================
+
+let _issuesData = {};           // repo -> [{...}]
+let _issuesRepo = '';           // currently selected repo
+let _issuesRepos = [];          // all repos from projects
+let _issuesPaneInited = false;
+let _issuesJobBadges = {};      // issue_url -> {job_id, status}
+
+async function initIssuesPane() {
+  if (!_issuesPaneInited) {
+    _issuesPaneInited = true;
+    // Build repo list from projects
+    const projects = await api('/projects');
+    _issuesRepos = [];
+    const seen = new Set();
+    for (const proj of (projects || [])) {
+      for (const repo of (proj.repos || [])) {
+        if (!seen.has(repo)) { seen.add(repo); _issuesRepos.push({ repo, project: proj.name }); }
+      }
+    }
+    _issuesRepo = _issuesRepos[0]?.repo || '';
+    renderIssueRepoTabs();
+    if (_issuesRepo) await loadIssues();
+  } else {
+    renderIssueRepoTabs();
+    renderIssues();
+  }
+}
+
+function renderIssueRepoTabs() {
+  const el = document.getElementById('issues-repo-tabs');
+  if (!el) return;
+  el.innerHTML = _issuesRepos.map(r =>
+    `<button class="issues-repo-tab${r.repo === _issuesRepo ? ' active' : ''}"
+      onclick="selectIssuesRepo('${escHtml(r.repo)}')"
+      title="${escHtml(r.repo)}">${escHtml(r.repo.split('/')[1])}</button>`
+  ).join('');
+}
+
+async function selectIssuesRepo(repo) {
+  _issuesRepo = repo;
+  renderIssueRepoTabs();
+  await loadIssues();
+}
+
+async function loadIssues(force = false) {
+  if (!_issuesRepo) return;
+  const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
+  const el = document.getElementById('issues-content');
+  if (el) el.innerHTML = '<div class="chat-empty">Loading issues…</div>';
+  try {
+    const qs = `repo=${encodeURIComponent(_issuesRepo)}&state=${state}${force ? '&fresh=1' : ''}`;
+    const data = await api(`/issues?${qs}`);
+    _issuesData[_issuesRepo] = data.issues || [];
+    // Also refresh any active job badges for this repo
+    await _refreshIssueJobBadges();
+    renderIssues();
+  } catch(e) {
+    if (el) el.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error loading issues: ${escHtml(String(e))}</div>`;
+  }
+}
+
+async function _refreshIssueJobBadges() {
+  // Fetch recent jobs of type fix-issue / discuss-issue and cross-ref by issue number
+  try {
+    const data = await api('/jobs?limit=200');
+    _issuesJobBadges = {};
+    for (const j of (data?.items || [])) {
+      if (j.type !== 'fix-issue' && j.type !== 'discuss-issue') continue;
+      let meta = j.meta || {};
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch(e) { continue; } }
+      if (meta.issue_url) {
+        // Keep the most recent entry per issue_url
+        if (!_issuesJobBadges[meta.issue_url] || j.id > _issuesJobBadges[meta.issue_url].job_id) {
+          _issuesJobBadges[meta.issue_url] = { job_id: j.id, status: j.status, type: j.type, session_id: j.session_id };
+        }
+      }
+    }
+  } catch(e) { /* silent */ }
+}
+
+function renderIssues() {
+  const el = document.getElementById('issues-content');
+  if (!el) return;
+  const issues = _issuesData[_issuesRepo] || [];
+  if (!issues.length) {
+    el.innerHTML = '<div class="chat-empty">No issues found.</div>';
+    return;
+  }
+  const labelQ = (document.getElementById('issues-label-filter')?.value || '').toLowerCase().trim();
+  const searchQ = (document.getElementById('issues-search')?.value || '').toLowerCase().trim();
+
+  const filtered = issues.filter(issue => {
+    if (searchQ && !issue.title.toLowerCase().includes(searchQ)) return false;
+    if (labelQ && !issue.labels.some(l => l.toLowerCase().includes(labelQ))) return false;
+    return true;
+  });
+
+  if (!filtered.length) {
+    el.innerHTML = '<div class="chat-empty">No issues match the current filter.</div>';
+    return;
+  }
+
+  el.innerHTML = filtered.map(issue => renderIssueCard(issue)).join('');
+}
+
+function renderIssueCard(issue) {
+  const stateClass = issue.state === 'OPEN' ? 'issue-state-open' : 'issue-state-closed';
+  const stateLabel = issue.state === 'OPEN' ? 'Open' : 'Closed';
+  const age = formatAge(new Date(issue.updated_at).getTime() / 1000);
+  const issueUrl = issue.url;
+
+  // Labels with colors
+  const labelsHtml = issue.labels.map(l => {
+    const hex = issue.label_colors?.[l] || '888888';
+    const fg = _contrastColor(hex);
+    return `<span class="issue-label" style="background:#${hex}22;color:#${hex};border-color:#${hex}44" title="${escHtml(l)}">${escHtml(l)}</span>`;
+  }).join('');
+
+  // Job badge
+  const jobInfo = _issuesJobBadges[issueUrl];
+  let jobBadgeHtml = '';
+  if (jobInfo) {
+    const color = jobInfo.status === 'running' ? 'var(--yellow)' :
+                  jobInfo.status === 'done'    ? 'var(--green)' :
+                  jobInfo.status === 'failed'  ? 'var(--red)' : 'var(--fg3)';
+    const label = `${jobInfo.type === 'discuss-issue' ? '💬' : '🔧'} #${jobInfo.job_id} ${jobInfo.status}`;
+    const click = jobInfo.session_id
+      ? `selectSession('${jobInfo.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));`
+      : `switchMainTab(document.querySelector('[data-pane=jobs]'));`;
+    jobBadgeHtml = `<a href="#" onclick="${click}return false"
+      class="issue-job-badge" style="background:${color}22;color:${color}"
+      title="View agent session">${escHtml(label)}</a>`;
+  }
+
+  // Body preview (strip markdown)
+  const bodyPreview = (issue.body || '').replace(/^#+\s+/gm, '').replace(/\*\*/g, '').trim();
+
+  const disableImpl = jobInfo && jobInfo.status === 'running';
+
+  return `<div class="issue-card" id="issue-card-${issue.number}">
+  <div class="issue-header">
+    <span class="issue-num" title="Issue #${issue.number}">#${issue.number}</span>
+    <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
+    <a class="issue-title" href="${escHtml(issueUrl)}" target="_blank" rel="noopener" title="${escHtml(issue.title)}">${escHtml(issue.title)}</a>
+  </div>
+  ${labelsHtml ? `<div class="issue-labels">${labelsHtml}</div>` : ''}
+  ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
+  <div class="issue-meta">
+    <span title="Author">👤 ${escHtml(issue.author || '?')}</span>
+    <span title="Updated">🕒 ${escHtml(age)}</span>
+    ${issue.comments ? `<span title="Comments">💬 ${issue.comments}</span>` : ''}
+  </div>
+  <div class="issue-actions">
+    <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      title="Queue a fix-issue job to implement this issue on a new branch">🔧 Implement</button>
+    <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      title="Queue an agent to analyse this issue and post a GitHub comment">💬 Discuss</button>
+    ${jobBadgeHtml}
+  </div>
+</div>`;
+}
+
+function _contrastColor(hex) {
+  // Simple contrast: white or dark based on luminance
+  const r = parseInt(hex.slice(0,2), 16);
+  const g = parseInt(hex.slice(2,4), 16);
+  const b = parseInt(hex.slice(4,6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 128 ? '#0f172a' : '#f8fafc';
+}
+
+async function issueAction(repo, number, action, title) {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  btn.textContent = action === 'implement' ? '⏳ Queueing…' : '⏳ Queueing…';
+  try {
+    const resp = await fetch('/api/issues/enqueue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, number, action, title }),
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      showToast(`✅ Job #${data.job_id} queued (${action}) — switching to Jobs pane`);
+      // Refresh badge cache and re-render
+      await _refreshIssueJobBadges();
+      renderIssues();
+      // Switch to Jobs after a beat
+      setTimeout(() => switchMainTab(document.querySelector('[data-pane=jobs]')), 800);
+    } else {
+      showToast(`❌ Error: ${data.error || 'unknown error'}`, 'error');
+      btn.disabled = false;
+      btn.textContent = action === 'implement' ? '🔧 Implement' : '💬 Discuss';
+    }
+  } catch(e) {
+    showToast(`❌ Request failed: ${e}`, 'error');
+    btn.disabled = false;
+    btn.textContent = action === 'implement' ? '🔧 Implement' : '💬 Discuss';
+  }
+}

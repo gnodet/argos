@@ -533,3 +533,101 @@ def get_all_projects_data() -> list[dict]:
             "loading": loading,
         })
     return result
+
+
+# ---------------------------------------------------------------------------
+# GitHub Issues fetching + cache
+# ---------------------------------------------------------------------------
+
+_ISSUES_QUERY = """
+query($owner: String!, $name: String!, $cursor: String, $states: [IssueState!]) {
+  repository(owner: $owner, name: $name) {
+    issues(states: $states, first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url state createdAt updatedAt
+        author { login }
+        labels(first: 20) { nodes { name color } }
+        comments { totalCount }
+        body
+      }
+    }
+  }
+}
+"""
+
+_issues_cache: dict[str, dict] = {}  # repo -> {data, ts}
+_issues_cache_lock = threading.Lock()
+_ISSUES_CACHE_TTL = 120  # seconds
+
+
+def fetch_issues(repo: str, states: list[str] = None, label: str = "",
+                 limit: int = 50, force: bool = False) -> list[dict]:
+    """Fetch open (or filtered) issues for a repo. Returns cached data if fresh."""
+    cache_key = f"{repo}:{','.join(states or ['OPEN'])}:{label}"
+    if not force:
+        with _issues_cache_lock:
+            cached = _issues_cache.get(cache_key)
+            if cached and time.time() - cached["ts"] < _ISSUES_CACHE_TTL:
+                return cached["data"]
+
+    owner, name = repo.split("/", 1)
+    all_issues: list[dict] = []
+    cursor = None
+    states_param = states or ["OPEN"]
+
+    try:
+        while len(all_issues) < limit:
+            data = _gh_graphql(_ISSUES_QUERY, {
+                "owner": owner, "name": name,
+                "cursor": cursor or None, "states": states_param,
+            })
+            repo_data = data.get("repository", {})
+            issues_data = repo_data.get("issues", {})
+            nodes = issues_data.get("nodes", [])
+            page_info = issues_data.get("pageInfo", {})
+
+            for issue in nodes:
+                labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
+                if label and label not in labels:
+                    continue
+                all_issues.append({
+                    "number": issue["number"],
+                    "title": issue["title"],
+                    "url": issue["url"],
+                    "state": issue["state"],
+                    "created_at": issue["createdAt"],
+                    "updated_at": issue["updatedAt"],
+                    "author": issue.get("author", {}).get("login", ""),
+                    "labels": labels,
+                    "label_colors": {
+                        n["name"]: n["color"]
+                        for n in issue.get("labels", {}).get("nodes", [])
+                    },
+                    "comments": issue.get("comments", {}).get("totalCount", 0),
+                    "body": (issue.get("body") or "")[:500],
+                })
+                if len(all_issues) >= limit:
+                    break
+
+            if not page_info.get("hasNextPage") or not nodes:
+                break
+            cursor = page_info["endCursor"]
+    except Exception as e:
+        log.warning("fetch_issues %s: %s", repo, e)
+
+    with _issues_cache_lock:
+        _issues_cache[cache_key] = {"data": all_issues, "ts": time.time()}
+
+    return all_issues
+
+
+def invalidate_issues_cache(repo: str = "") -> None:
+    """Invalidate issue cache for one repo (or all if repo is empty)."""
+    with _issues_cache_lock:
+        if repo:
+            keys_to_del = [k for k in _issues_cache if k.startswith(repo + ":")]
+            for k in keys_to_del:
+                del _issues_cache[k]
+        else:
+            _issues_cache.clear()
