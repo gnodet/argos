@@ -382,10 +382,6 @@ body:not(.mobile-filterbar-active) .mobile-topchrome {
   flex-shrink: 0;
 }
 
-/* Legacy alias kept so old CSS rules still compile */
-.mobile-project-list {
-  /* now #mobile-project-list inside slide container */
-}
 /* iOS section header style */
 .mobile-project-list-header {
   padding: .3rem .5rem .15rem;
@@ -705,16 +701,8 @@ body.mobile-filterbar-active .mobile-topchrome {
 .msg-time { font-size: .65rem; color: var(--fg3); margin-top: .15rem; display: block; }
 .msg.assistant .bubble { background: var(--bg2); border: 1px solid var(--bg3); }
 .msg.user .bubble { background: #1d4ed8; color: #fff; }
-.msg .bubble pre { background: #0f172a; border: 1px solid var(--bg3); border-radius: 4px; padding: .5rem; margin: .5rem 0; overflow-x: auto; font-size: .78rem; }
-.msg .bubble pre.hljs-block { background: none; border: none; padding: 0; margin: .5rem 0; }
-.msg .bubble pre.hljs-block > code { display: block; border-radius: 6px; padding: .6rem .85rem; overflow-x: auto; font-size: .78rem; }
-.msg .bubble code { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: .8em; }
-.msg .bubble p { margin: .4rem 0; }
-.msg .bubble a { color: var(--accent); text-decoration: none; }
-.msg .bubble a:hover { text-decoration: underline; }
-.msg .bubble ol, .msg .bubble ul { padding-left: 1.5rem; margin: .4rem 0; }
-.msg .bubble li { margin: .2rem 0; }
-.msg .bubble img { max-width: 100%; height: auto; border-radius: 4px; }
+.msg .bubble pre { background: #0f172a; border: 1px solid var(--bg3); border-radius: 4px; padding: .5rem; }
+.msg .bubble code { font-family: 'JetBrains Mono', 'Fira Code', monospace; }
 
 /* Tool calls */
 .tool-call { background: var(--bg); border: 1px solid var(--bg3); border-radius: var(--radius); margin: .5rem 0; overflow: hidden; }
@@ -881,22 +869,7 @@ body.mobile-filterbar-active .mobile-topchrome {
 .pr-review-item { display: flex; gap: .4rem; align-items: center; padding: .2rem 0; }
 .pr-comment { background: var(--bg); border: 1px solid var(--bg3); border-radius: 4px; padding: .4rem .6rem; margin-top: .4rem; font-size: .82rem; overflow: hidden; }
 .pr-comment > strong:first-child { display: inline-block; margin-bottom: .3rem; }
-.pr-comment blockquote { border-left: 3px solid var(--bg3); padding-left: .75rem; color: var(--fg2); margin: .4rem 0; }
-.pr-comment ul, .pr-comment ol { padding-left: 1.5rem; margin: .3rem 0; }
-.pr-comment li { margin: .15rem 0; }
-.pr-comment li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1rem; }
-.pr-comment input[type="checkbox"] { margin-right: .4rem; accent-color: var(--accent); }
-.pr-comment pre { background: var(--bg2); padding: .4rem; border-radius: 4px; overflow-x: auto; font-size: .75rem; }
-.pr-comment code { background: var(--bg2); padding: 1px 4px; border-radius: 3px; font-size: .8rem; }
-.pr-comment pre code { background: none; padding: 0; }
-.pr-comment pre.hljs-block { background: none; padding: 0; border-radius: 0; }
-.pr-comment pre.hljs-block > code { display: block; border-radius: 6px; padding: .6rem .85rem; overflow-x: auto; font-size: .75rem; background: none; }
-.pr-comment p { margin: .3rem 0; }
-.pr-comment a { color: var(--accent); }
-.pr-comment img { max-width: 100%; }
-.pr-comment details { margin: .3rem 0; }
-.pr-comment summary { cursor: pointer; color: var(--fg2); }
-.pr-comment h1, .pr-comment h2, .pr-comment h3 { font-size: .85rem; margin: .4rem 0 .2rem; }
+.pr-comment pre { background: var(--bg2); padding: .4rem; border-radius: 4px; }
 .pr-stats { font-size: .72rem; color: var(--fg3); }
 .pr-stats .add { color: var(--green); }
 .pr-stats .del { color: var(--red); }
@@ -942,46 +915,8 @@ body.mobile-filterbar-active .mobile-topchrome {
 .pr-view-num { color: var(--accent); font-weight: 700; }
 .pr-view-title { font-size: 1.1rem; font-weight: 700; line-height: 1.4; color: var(--fg); }
 .pr-view-header-actions { display: flex; align-items: center; gap: .75rem; margin-top: .2rem; }
-.pr-view-body { background: var(--bg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: .6rem .75rem; margin-bottom: .6rem; font-size: .85rem; line-height: 1.55; overflow-wrap: break-word; }
-.pr-view-body p { margin: .3rem 0; }
-.pr-view-body pre { background: var(--bg2); padding: .4rem; border-radius: 4px; overflow-x: auto; font-size: .8rem; }
-.pr-view-body code { background: var(--bg2); padding: 1px 4px; border-radius: 3px; font-size: .8rem; }
-.pr-view-body pre code { background: none; padding: 0; }
-/* Syntax-highlighted code blocks (via hljs-block class set by renderGFM) */
-.pr-view-body pre.hljs-block { background: none; padding: 0; border-radius: 0; }
-.pr-view-body pre.hljs-block > code { display: block; border-radius: 6px; padding: .75rem 1rem; overflow-x: auto; font-size: .78rem; background: none; }
-.pr-view-body blockquote { border-left: 3px solid var(--bg3); padding-left: .75rem; color: var(--fg2); margin: .3rem 0; }
-.pr-view-body ul, .pr-view-body ol { padding-left: 1.5rem; margin: .3rem 0; }
-.pr-view-body li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1rem; }
-.pr-view-body details { margin: .3rem 0; }
-.pr-view-body summary { cursor: pointer; color: var(--fg2); }
-.pr-view-body h1, .pr-view-body h2, .pr-view-body h3 { margin: .5rem 0 .2rem; font-size: .92rem; }
-.pr-view-body img { max-width: 100%; border-radius: 4px; }
-.pr-view-body table { border-collapse: collapse; margin: .5rem 0; font-size: .8rem; }
-.pr-view-body th, .pr-view-body td { border: 1px solid var(--bg3); padding: .3rem .6rem; text-align: left; }
-.pr-view-body th { background: var(--bg2); font-weight: 600; }
-/* Markdown tables in all GFM-rendered contexts */
-.msg .bubble table,
-.pr-comment table,
-.issue-detail-markdown table,
-.issue-comment-body table { border-collapse: collapse; margin: .5rem 0; font-size: .8rem; width: auto; max-width: 100%; }
-.msg .bubble th, .msg .bubble td,
-.pr-comment th, .pr-comment td,
-.issue-detail-markdown th, .issue-detail-markdown td,
-.issue-comment-body th, .issue-comment-body td { border: 1px solid var(--bg3); padding: .3rem .6rem; text-align: left; vertical-align: top; }
-.msg .bubble th,
-.pr-comment th,
-.issue-detail-markdown th,
-.issue-comment-body th { background: var(--bg3); font-weight: 600; color: var(--fg); }
-.msg .bubble tr:nth-child(even) td,
-.pr-comment tr:nth-child(even) td,
-.issue-detail-markdown tr:nth-child(even) td,
-.issue-comment-body tr:nth-child(even) td { background: rgba(255,255,255,.03); }
-.pr-view-body hr { border: none; border-top: 1px solid var(--bg3); margin: .75rem 0; }
-.pr-view-body input[type="checkbox"] { margin-right: .4rem; accent-color: var(--accent); }
-.pr-view-body li { margin: .15rem 0; }
-.pr-view-body a { color: var(--accent); }
-.pr-view-body del { color: var(--fg3); }
+.pr-view-body { background: var(--bg); border: 1px solid var(--bg3); border-radius: var(--radius); padding: .6rem .75rem; margin-bottom: .6rem; font-size: .85rem; }
+.pr-view-body pre { background: var(--bg2); padding: .4rem; border-radius: 4px; }
 .pr-view-section { margin-bottom: 1rem; }
 .pr-view-section-title { font-size: .82rem; font-weight: 700; color: var(--fg2); margin-bottom: .4rem; border-bottom: 1px solid var(--bg3); padding-bottom: .25rem; }
 .pr-view-sessions .session-row { display: flex; align-items: center; gap: .75rem; padding: .4rem .6rem; background: var(--bg2); border: 1px solid var(--bg3); border-radius: 4px; margin-bottom: .3rem; font-size: .78rem; cursor: pointer; }
@@ -1165,6 +1100,48 @@ body.mobile-filterbar-active .mobile-topchrome {
 ::-webkit-scrollbar-thumb { background: var(--bg3); border-radius: 3px; }
 
 /* =========================================================
+   Shared GFM (GitHub-Flavored Markdown) content styling
+   Applied to: .msg .bubble, .pr-comment, .pr-view-body,
+   .issue-detail-markdown, .issue-comment-body
+   ========================================================= */
+.gfm-content { line-height: 1.5; overflow-wrap: break-word; }
+.gfm-content p { margin: .3rem 0; }
+.gfm-content a { color: var(--accent); text-decoration: none; }
+.gfm-content a:hover { text-decoration: underline; }
+.gfm-content ul, .gfm-content ol { padding-left: 1.5rem; margin: .3rem 0; }
+.gfm-content li { margin: .15rem 0; }
+.gfm-content li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1rem; }
+.gfm-content input[type="checkbox"] { margin-right: .4rem; accent-color: var(--accent); }
+.gfm-content blockquote { border-left: 3px solid var(--bg3); padding-left: .75rem; color: var(--fg2); margin: .3rem 0; }
+.gfm-content code { background: var(--bg2); padding: 1px 4px; border-radius: 3px; font-size: .8em; }
+.gfm-content pre { margin: .4rem 0; overflow-x: auto; }
+.gfm-content pre code { background: none; padding: 0; }
+.gfm-content pre.hljs-block { background: none; padding: 0; border-radius: 0; }
+.gfm-content pre.hljs-block > code { display: block; border-radius: 6px; padding: .6rem .85rem; overflow-x: auto; font-size: .75rem; white-space: pre; }
+.gfm-content img { max-width: 100%; height: auto; border-radius: 4px; }
+.gfm-content h1, .gfm-content h2, .gfm-content h3 { margin: .5rem 0 .2rem; font-size: .9rem; }
+.gfm-content hr { border: none; border-top: 1px solid var(--bg3); margin: .6rem 0; }
+.gfm-content details { margin: .3rem 0; }
+.gfm-content summary { cursor: pointer; color: var(--fg2); }
+.gfm-content del { color: var(--fg3); }
+.gfm-content table { border-collapse: collapse; margin: .5rem 0; font-size: .8rem; width: auto; max-width: 100%; }
+.gfm-content th, .gfm-content td { border: 1px solid var(--bg3); padding: .3rem .6rem; text-align: left; vertical-align: top; }
+.gfm-content th { background: var(--bg3); font-weight: 600; color: var(--fg); }
+.gfm-content tr:nth-child(even) td { background: rgba(255,255,255,.03); }
+
+/* =========================================================
+   Utility classes — replace frequently repeated inline styles
+   ========================================================= */
+.text-muted      { color: var(--fg3); }
+.text-muted-sm   { font-size: .72rem; color: var(--fg3); }
+.text-secondary   { color: var(--fg2); }
+.text-accent     { color: var(--accent); }
+.text-sm         { font-size: .72rem; }
+.text-xs         { font-size: .65rem; color: var(--fg3); }
+.text-nowrap     { white-space: nowrap; }
+.empty-state     { text-align: center; color: var(--fg3); padding: 2rem; }
+
+/* =========================================================
    Issues Pane
    ========================================================= */
 
@@ -1274,37 +1251,11 @@ body.mobile-filterbar-active .mobile-topchrome {
 .issue-detail-markdown {
   font-size: .85rem;
   color: var(--fg);
-  line-height: 1.55;
-  overflow-wrap: break-word;
   background: var(--bg);
   border-radius: 4px;
   padding: .2rem 0;
 }
-.issue-detail-markdown p { margin: .4rem 0; }
-.issue-detail-markdown ul, .issue-detail-markdown ol { padding-left: 1.5rem; margin: .4rem 0; }
-.issue-detail-markdown li { margin: .15rem 0; }
-.issue-detail-markdown h1, .issue-detail-markdown h2, .issue-detail-markdown h3 { margin: .6rem 0 .2rem; font-size: .9rem; }
-.issue-detail-markdown blockquote { border-left: 3px solid var(--bg3); padding-left: .75rem; color: var(--fg2); margin: .4rem 0; }
-.issue-detail-markdown code { background: var(--bg2); padding: 1px 4px; border-radius: 3px; font-size: .78rem; }
-.issue-detail-markdown a { color: var(--accent); text-decoration: none; }
-.issue-detail-markdown a:hover { text-decoration: underline; }
-.issue-detail-markdown hr { border: none; border-top: 1px solid var(--bg3); margin: .6rem 0; }
-.issue-comment-body { font-size: .82rem; color: var(--fg); overflow-wrap: break-word; line-height: 1.5; }
-.issue-comment-body p { margin: .3rem 0; }
-.issue-comment-body ul, .issue-comment-body ol { padding-left: 1.5rem; margin: .3rem 0; }
-.issue-comment-body li { margin: .1rem 0; }
-.issue-comment-body code { background: var(--bg2); padding: 1px 4px; border-radius: 3px; font-size: .75rem; }
-.issue-comment-body a { color: var(--accent); text-decoration: none; }
-.issue-comment-body a:hover { text-decoration: underline; }
-.issue-comment-body blockquote { border-left: 3px solid var(--bg3); padding-left: .75rem; color: var(--fg2); margin: .3rem 0; }
-.issue-comment-body img { max-width: 100%; height: auto; border-radius: 4px; }
-.issue-detail-markdown img { max-width: 100%; height: auto; border-radius: 4px; }
-.issue-detail-markdown pre { margin: .5rem 0; }
-.issue-detail-markdown pre.hljs-block { background: none; padding: 0; border-radius: 0; }
-.issue-detail-markdown pre.hljs-block > code { display: block; border-radius: 6px; padding: .75rem 1rem; overflow-x: auto; font-size: .78rem; white-space: pre; }
-.issue-comment-body pre { margin: .4rem 0; }
-.issue-comment-body pre.hljs-block { background: none; padding: 0; border-radius: 0; }
-.issue-comment-body pre.hljs-block > code { display: block; border-radius: 6px; padding: .6rem .85rem; overflow-x: auto; font-size: .75rem; white-space: pre; }
+.issue-comment-body { font-size: .82rem; color: var(--fg); }
 
 .issue-comment {
   border-left: 2px solid var(--bg3);
