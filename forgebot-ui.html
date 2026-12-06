@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="/forgebot-icon.png">
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css">
-<script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/highlight.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.10.0/highlight.min.js"></script>
 <link rel="stylesheet" href="/forgebot-ui.css">
 </head>
 <body>
@@ -99,7 +99,7 @@
     <div class="proj-content" id="proj-content">
       <div class="chat-empty">Loading projects...</div>
     </div>
-    <!-- Mobile slide container: L0=project-list, L1=hub, L2=PR list/detail -->
+    <!-- Mobile slide container: L0=project-list, L1=hub, L2=list, L3=detail -->
     <div class="mobile-slide-container" id="mobile-slide-container">
       <div class="mobile-slide-rail" id="mobile-slide-rail">
         <!-- L0: Project list -->
@@ -108,8 +108,10 @@
         </div>
         <!-- L1: Project hub (overview tiles) -->
         <div class="mobile-slide-screen" id="mobile-project-hub"></div>
-        <!-- L2: PR list / PR detail — same element as proj-content on mobile -->
+        <!-- L2: List view (PRs / Issues / Sessions / Jobs) -->
         <div class="mobile-slide-screen" id="mobile-proj-content"></div>
+        <!-- L3: Detail view (PR / Issue / Session) -->
+        <div class="mobile-slide-screen" id="mobile-proj-detail"></div>
       </div>
     </div>
   </div>
