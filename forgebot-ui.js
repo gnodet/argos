@@ -977,7 +977,7 @@ function _renderJobsTable(jobs, totalJobs) {
       <td><span class="status-dot ${j.status}"></span> ${j.status}</td>
       <td style="${waitClass}">${formatDuration(waitTime)}</td>
       <td>${formatDuration(runTime)}</td>
-      <td>${j.session_id ? `<span class="hover-popup"><a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
+      <td>${j.session_id ? `<span class="hover-popup"><a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
       <td title="${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''}">${formatAge(j.created_at)}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="11" style="text-align:center;color:var(--fg3);padding:2rem">No jobs</td></tr>';
@@ -1007,7 +1007,21 @@ document.addEventListener('click', () => {
   document.getElementById('main-tab-mobile-dropdown')?.classList.remove('open');
 });
 
+function _dismissTooltips() {
+  clearTimeout(_prTooltipTimer); clearTimeout(_prTooltipHideTimer);
+  _prTooltipEl.style.display = 'none'; _prTooltipLink = null;
+  clearTimeout(_issueTooltipTimer); clearTimeout(_issueTooltipHideTimer);
+  _issueTooltipEl.style.display = 'none'; _issueTooltipLink = null;
+  // _refTooltip timers/state declared later but we guard with typeof
+  if (typeof _refTooltipTimer !== 'undefined') clearTimeout(_refTooltipTimer);
+  if (typeof _refTooltipHideTimer !== 'undefined') clearTimeout(_refTooltipHideTimer);
+  if (typeof _refTooltipLink !== 'undefined') _refTooltipLink = null;
+}
+
 function switchMainTab(el, skipHash) {
+  // Dismiss any open tooltips immediately on page change
+  _dismissTooltips();
+
   document.querySelectorAll('.main-tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
   el.classList.add('active');
@@ -1038,13 +1052,23 @@ function updateHash() {
   let hash = tab;
   if (tab === 'projects' && activeProject) hash = `projects/${activeProject}`;
   if (tab === 'chat' && currentSession) hash = `chat/${currentSession.id}`;
+  if (tab === 'issues') {
+    if (_issuesRepo) hash = `issues/${_issuesRepo}`;
+    if (_issueDetailNumber) hash = `issues/${_issueDetailRepo || _issuesRepo}/${_issueDetailNumber}`;
+  }
   if (hash === _lastHash) return;
   _lastHash = hash;
   history.pushState(null, '', '#' + hash);
 }
 
 function restoreFromHash() {
-  const hash = (location.hash || '#projects').slice(1);
+  const rawHash = location.hash;
+  // Ignore empty/bare # — a href="javascript:void(0)" click can still land here
+  // via Safari's hash-change quirk; treat it as a no-op.
+  if (!rawHash || rawHash === '#') return;
+  const hash = rawHash.slice(1);
+  // If the hash didn't actually change (e.g. pushState already set it), skip.
+  if (hash === _lastHash) return;
   _lastHash = hash;
   const parts = hash.split('/');
   const tab = parts[0] || 'projects';
@@ -1067,6 +1091,36 @@ function restoreFromHash() {
     if (tabEl) switchMainTab(tabEl, true);
     renderProjectTabs();
     renderProjectPRs();
+  } else if (tab === 'issues') {
+    // issues/owner/repo  or  issues/owner/repo/number
+    const tabEl = document.querySelector('[data-pane="issues"]');
+    if (tabEl) switchMainTab(tabEl, true);
+    if (parts[1] && parts[2]) {
+      const targetRepo = `${parts[1]}/${parts[2]}`;
+      const targetNumber = parts[3] ? parseInt(parts[3], 10) : 0;
+      // initIssuesPane runs on switchMainTab; wait for repos to load then select
+      const tryRestoreIssues = async () => {
+        // Wait for initIssuesPane to fully complete (including the /projects fetch)
+        if (_issuesPaneReady) await _issuesPaneReady;
+        if (_issuesRepos.some(r => r.repo === targetRepo)) {
+          if (_issuesRepo !== targetRepo) {
+            _issuesRepo = targetRepo;
+            renderIssueRepoTabs();
+            await loadIssues();
+          }
+          if (targetNumber) {
+            openIssueDetail(targetRepo, targetNumber, `#${targetNumber}`);
+          } else if (_issueDetailNumber) {
+            // Hash has no issue number but panel is open — close it (browser back)
+            closeIssueDetail();
+          }
+        }
+      };
+      tryRestoreIssues();
+    } else if (_issueDetailNumber) {
+      // Hash is just 'issues' with no repo/number — close any open detail panel
+      closeIssueDetail();
+    }
   } else {
     const tabEl = document.querySelector(`[data-pane="${tab}"]`);
     if (tabEl) switchMainTab(tabEl, true);
@@ -1077,6 +1131,9 @@ function restoreFromHash() {
 }
 
 window.addEventListener('hashchange', restoreFromHash);
+// popstate fires when the user navigates with the browser back/forward buttons;
+// pushState does NOT trigger hashchange, so we need this separately.
+window.addEventListener('popstate', restoreFromHash);
 
 // --- Helpers ---
 function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
@@ -1089,18 +1146,30 @@ function formatAge(ts) {
   if (s < 86400) return Math.floor(s/3600) + 'h ago';
   return Math.floor(s/86400) + 'd ago';
 }
-function renderMarkdown(text) {
-  // Lightweight markdown: code blocks, inline code, bold, links, PR refs
-  return text
-    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+function renderMarkdown(text, repo) {
+  // Lightweight markdown: code blocks, inline code, bold, links, PR/issue refs
+  // Extract code blocks first to protect their newlines from <br> conversion
+  const blocks = [];
+  let result = text.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const cls = lang ? ` class="language-${lang}"` : '';
+    const placeholder = `\x00CODEBLOCK${blocks.length}\x00`;
+    blocks.push(`<pre class="hljs-block"><code${cls}>${escHtml(code)}</code></pre>`);
+    return placeholder;
+  });
+  result = result
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
-    .replace(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/g,
-      '<a href="#pr/$1/$2" title="$1#$2">#$2</a>')
+    .replace(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/(?:pull|issues)\/(\d+)/g,
+      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">#${n}</a>`)
     .replace(/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)/g,
-      '<a href="#pr/$1/$2" title="PR #$2 on $1">$1#$2</a>')
+      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">${r}#${n}</a>`)
+    .replace(/(?<![/"#\w])#(\d+)\b/g,
+      (_, n) => repo ? `<a href="#ref/${repo}/${n}" title="#${n}">#${n}</a>` : `#${n}`)
     .replace(/\n/g, '<br>');
+  // Restore code blocks (no <br> conversion inside them)
+  result = result.replace(/\x00CODEBLOCK(\d+)\x00/g, (_, i) => blocks[+i]);
+  return result;
 }
 const _EMOJI_MAP = {
   '+1':'👍','-1':'👎','100':'💯','1234':'🔢',
@@ -1147,26 +1216,69 @@ function renderGFM(text, repo) {
       const icons = {NOTE:'ℹ️',TIP:'💡',IMPORTANT:'❗',WARNING:'⚠️',CAUTION:'🔴'};
       return `> **${icons[type] || ''} ${type}**\n`;
     });
-    // PR linkification at markdown level (before parsing, to avoid corrupting HTML attributes)
-    // Bare GitHub PR URLs → markdown links
-    text = text.replace(/(?<!\[|]\()https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/g,
-      '[#$2](#pr/$1/$2)');
-    // repo#NNN → markdown links (but not inside existing markdown links)
-    text = text.replace(/(?<!\[|]\()(?<![\/\w])([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)(?![)\w])/g,
-      '[$1#$2](#pr/$1/$2)');
-    // Bare #NNN → markdown links (with repo context)
+    // PR/issue linkification at markdown level (before parsing, to avoid corrupting HTML attributes)
+    // All replacements use a shared placeholder pool so each result is immediately
+    // protected from subsequent regexes (prevents double-wrapping like [[#N](#ref/...)](#ref/...)).
+    const _lph = [];  // placeholder pool
+    // 1. Protect ALL existing [label](url) links first
+    text = text.replace(/\[([^\]]*?)\]\(([^)]*?)\)/g, m => {
+      const ph = `\x00L${_lph.length}\x00`;
+      _lph.push(m);
+      return ph;
+    });
+    // 2. Bare GitHub PR/issue URLs → ref links (protected immediately)
+    text = text.replace(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/(?:pull|issues)\/(\d+)/g,
+      (_, r, n) => { const ph = `\x00L${_lph.length}\x00`; _lph.push(`[#${n}](#ref/${r}/${n})`); return ph; });
+    // 3. repo#NNN → ref links (protected immediately)
+    text = text.replace(/(?<![\\/\w])([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)(?![)\w])/g,
+      (_, r, n) => { const ph = `\x00L${_lph.length}\x00`; _lph.push(`[${r}#${n}](#ref/${r}/${n})`); return ph; });
+    // 4. Bare #NNN → ref links (safe now — all existing refs are placeholders)
     if (repo) {
-      text = text.replace(/(?<!\[|]\(|[\/\w&])#(\d+)(?![)\w;])/g,
-        `[#$1](#pr/${repo}/$1)`);
+      text = text.replace(/(?<![\/\w&])#(\d+)(?![)\w;])/g,
+        (_, n) => { const ph = `\x00L${_lph.length}\x00`; _lph.push(`[#${n}](#ref/${repo}/${n})`); return ph; });
     }
+    // 5. Fix spaces in hrefs (e.g. [label](my link) → [label](my%20link)) so marked doesn't drop them
+    for (let i = 0; i < _lph.length; i++) {
+      _lph[i] = _lph[i].replace(/\[([^\]]*?)\]\(([^)]*?)\)/, (m, lbl, href) =>
+        `[${lbl}](${href.replace(/ /g, '%20')})`);
+    }
+    // 6. Restore all placeholders
+    text = text.replace(/\x00L(\d+)\x00/g, (_, i) => _lph[+i]);
     const renderer = new marked.Renderer();
+    // Syntax-highlighted code blocks
+    renderer.code = function(token) {
+      const lang = (token.lang || '').trim();
+      const code = token.text || '';
+      let highlighted = null;
+      if (lang && typeof hljs !== 'undefined') {
+        const hljsLang = hljs.getLanguage(lang) ? lang
+          // common aliases not registered by hljs
+          : lang === 'sh' ? 'bash'
+          : lang === 'yml' ? 'yaml'
+          : lang === 'ts' ? 'typescript'
+          : lang === 'js' ? 'javascript'
+          : null;
+        if (hljsLang) {
+          try { highlighted = hljs.highlight(code, { language: hljsLang, ignoreIllegals: true }).value; }
+          catch(e) { highlighted = null; }
+        }
+      }
+      // No auto-detection fallback: too noisy on arbitrary text
+      const inner = highlighted !== null ? highlighted : escHtml(code);
+      const langAttr = lang ? ` class="language-${escHtml(lang)}"` : '';
+      return `<pre class="hljs-block"><code${langAttr}>${inner}</code></pre>\n`;
+    };
     const origLink = renderer.link.bind(renderer);
     renderer.link = function(token) {
       const href = token.href || '';
-      const m = href.match(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pull\/(\d+)/);
-      if (m) { token.href = `#pr/${m[1]}/${m[2]}`; }
+      // GitHub PR/issue URLs not already rewritten → convert to internal ref link
+      const mGH = href.match(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/(?:pull|issues)\/(\d+)/);
+      if (mGH) { token.href = `#ref/${mGH[1]}/${mGH[2]}`; }
       const html = origLink(token);
-      if (!href.startsWith('#')) return html.replace('<a ', '<a target="_blank" ');
+      // External links open in new tab; internal #ref/, #pr/ links stay in-page
+      // Use the final href (token.href) after any rewrite, not the original
+      const finalHref = token.href || href;
+      if (!finalHref.startsWith('#')) return html.replace('<a ', '<a target="_blank" ');
       return html;
     };
     let html = marked.parse(text, { renderer, breaks: true, gfm: true });
@@ -1265,7 +1377,180 @@ document.addEventListener('mouseover', (e) => {
   }, 300);
 });
 
-// --- Projects ---
+// --- Issue tooltip ---
+const _issueTooltipEl = document.getElementById('issue-tooltip');
+let _issueTooltipTimer = null;
+let _issueTooltipLink = null;
+let _issueTooltipHideTimer = null;
+
+function _showIssueTooltip(issue, anchorRect) {
+  const stateClass = issue.state === 'OPEN' ? 'issue-state-open' : 'issue-state-closed';
+  const stateLabel = issue.state === 'OPEN' ? 'Open' : 'Closed';
+  const age = formatAge(new Date(issue.updated_at).getTime() / 1000);
+  const labelsHtml = (issue.labels || []).slice(0, 6).map(l => {
+    const hex = issue.label_colors?.[l] || '888888';
+    return `<span class="issue-label" style="background:#${hex}22;color:#${hex};border-color:#${hex}44">${escHtml(l)}</span>`;
+  }).join('');
+  const bodyClean = (issue.body || '').replace(/<!--[\s\S]*?-->/g, '').replace(/^#{1,6}\s+/gm, '').trim();
+  const bodyPreview = bodyClean.slice(0, 300) + (bodyClean.length > 300 ? '…' : '');
+
+  _issueTooltipEl.innerHTML = `
+    <div class="pr-tt-title"><span style="color:var(--fg)">${escHtml(issue.title)}</span></div>
+    <div class="pr-tt-meta">
+      <span class="issue-state-badge ${stateClass}" style="font-size:.65rem;padding:1px 5px">${stateLabel}</span>
+      <span>👤 ${escHtml(issue.author || '?')}</span>
+      <span>🕒 ${escHtml(age)}</span>
+      ${issue.comments ? `<span>💬 ${issue.comments}</span>` : ''}
+    </div>
+    ${labelsHtml ? `<div class="pr-tt-labels">${labelsHtml}</div>` : ''}
+    ${bodyPreview ? `<div class="pr-tt-body" style="margin-top:.4rem;font-size:.72rem;color:var(--fg2);white-space:pre-wrap;max-height:120px;overflow:hidden">${escHtml(bodyPreview)}</div>` : ''}
+  `;
+  _issueTooltipEl.style.display = 'block';
+  const tt = _issueTooltipEl.getBoundingClientRect();
+  let top = anchorRect.top - tt.height - 8;
+  if (top < 4) top = anchorRect.bottom + 8;
+  let left = anchorRect.left + anchorRect.width / 2 - tt.width / 2;
+  left = Math.max(4, Math.min(left, window.innerWidth - tt.width - 4));
+  _issueTooltipEl.style.top = top + 'px';
+  _issueTooltipEl.style.left = left + 'px';
+}
+
+function _hideIssueTooltipSoon() {
+  clearTimeout(_issueTooltipHideTimer);
+  _issueTooltipHideTimer = setTimeout(() => {
+    _issueTooltipEl.style.display = 'none';
+    _issueTooltipLink = null;
+  }, 200);
+}
+
+_issueTooltipEl.addEventListener('mouseenter', () => clearTimeout(_issueTooltipHideTimer));
+_issueTooltipEl.addEventListener('mouseleave', _hideIssueTooltipSoon);
+
+document.addEventListener('mouseover', (e) => {
+  if (_issueTooltipEl.contains(e.target)) { clearTimeout(_issueTooltipHideTimer); return; }
+  const link = e.target.closest('a[data-issue-tt]');
+  if (!link) {
+    if (_issueTooltipLink && !_issueTooltipLink.contains(e.target)) {
+      clearTimeout(_issueTooltipTimer);
+      _hideIssueTooltipSoon();
+    }
+    return;
+  }
+  clearTimeout(_issueTooltipHideTimer);
+  if (link === _issueTooltipLink) return;
+  _issueTooltipLink = link;
+  const repo = link.dataset.repo;
+  const number = parseInt(link.dataset.number, 10);
+  clearTimeout(_issueTooltipTimer);
+  _issueTooltipTimer = setTimeout(() => {
+    // Look up from in-memory cache first
+    const issues = _issuesData[repo] || [];
+    const issue = issues.find(i => i.number === number);
+    if (issue && _issueTooltipLink === link) _showIssueTooltip(issue, link.getBoundingClientRect());
+  }, 300);
+});
+
+// --- Ref tooltip (PR-or-issue, for #N links in rendered markdown) ---
+const _refTooltipCache = {};
+let _refTooltipTimer = null;
+let _refTooltipLink = null;
+let _refTooltipHideTimer = null;
+
+function _showRefTooltip(ref, anchorRect) {
+  // Reuse PR or issue tooltip rendering depending on type
+  if (ref.type === 'pr') {
+    // Build a minimal PR-shaped object for _showPRTooltip
+    _showPRTooltip({
+      repo: ref.repo,
+      number: ref.number,
+      title: ref.title,
+      state: ref.state,
+      author: ref.author,
+      labels: ref.labels,
+      label_colors: ref.label_colors,
+      additions: ref.additions || 0,
+      deletions: ref.deletions || 0,
+      updated_at: new Date(ref.updated_at).getTime() / 1000,
+      reviews: [],
+      ci_status: null,
+    }, anchorRect);
+  } else {
+    _showIssueTooltip({
+      number: ref.number,
+      title: ref.title,
+      state: ref.state,
+      author: ref.author,
+      labels: ref.labels,
+      label_colors: ref.label_colors,
+      comments: ref.comments,
+      updated_at: ref.updated_at,
+      body: ref.body_preview || '',
+    }, anchorRect);
+  }
+}
+
+function _hideRefTooltipSoon() {
+  clearTimeout(_refTooltipHideTimer);
+  _refTooltipHideTimer = setTimeout(() => {
+    // Both PR and issue tooltip els may have been used — hide whichever is showing
+    _prTooltipEl.style.display = 'none';
+    _issueTooltipEl.style.display = 'none';
+    _refTooltipLink = null;
+  }, 200);
+}
+
+document.addEventListener('mouseover', (e) => {
+  if (_prTooltipEl.contains(e.target) || _issueTooltipEl.contains(e.target)) {
+    clearTimeout(_refTooltipHideTimer);
+    return;
+  }
+  const link = e.target.closest('a[href^="#ref/"]');
+  if (!link) {
+    if (_refTooltipLink && !_refTooltipLink.contains(e.target)) {
+      clearTimeout(_refTooltipTimer);
+      _hideRefTooltipSoon();
+    }
+    return;
+  }
+  clearTimeout(_refTooltipHideTimer);
+  if (link === _refTooltipLink) return;
+  _refTooltipLink = link;
+  const m = link.getAttribute('href').match(/^#ref\/([^/]+\/[^/]+)\/(\d+)$/);
+  if (!m) return;
+  const [, repo, numStr] = m;
+  const number = parseInt(numStr, 10);
+  const cacheKey = `${repo}#${number}`;
+  clearTimeout(_refTooltipTimer);
+  _refTooltipTimer = setTimeout(async () => {
+    let ref = _refTooltipCache[cacheKey];
+    if (!ref) {
+      try { ref = await api(`/ref/${repo}/${number}`); } catch(e) { return; }
+      if (!ref || ref.error) return;
+      ref.repo = repo;
+      _refTooltipCache[cacheKey] = ref;
+    }
+    if (_refTooltipLink === link) _showRefTooltip(ref, link.getBoundingClientRect());
+  }, 300);
+});
+
+// Click on a #ref/ link navigates internally (PR view or issue detail)
+document.addEventListener('click', (e) => {
+  const link = e.target.closest('a[href^="#ref/"]');
+  if (!link) return;
+  e.preventDefault();
+  const m = link.getAttribute('href').match(/^#ref\/([^/]+\/[^/]+)\/(\d+)$/);
+  if (!m) return;
+  const [, repo, number] = m;
+  _dismissTooltips();
+  const cacheKey = `${repo}#${number}`;
+  const cached = _refTooltipCache[cacheKey];
+  if (cached && cached.type === 'issue') {
+    openIssueDetail(repo, parseInt(number, 10), `#${number}`);
+  } else {
+    // Default to PR view; will fall back to GitHub if not found
+    showPRView(repo, parseInt(number, 10));
+  }
+});
 let projectsData = [];
 let activeProject = '__all__';
 let expandedPR = null;
@@ -1306,13 +1591,13 @@ function renderProjectTabs() {
         const loading = r.loading ? ' ⟳' : '';
         return `<option value="${escHtml(r.repo)}"${sel}>${escHtml(r.short)}${watched} (${r.count})${loading}</option>`;
       }));
-    el.innerHTML = `<select class="proj-mobile-select" onchange="activeProject=this.value;renderProjectTabs();renderProjectPRs();updateHash()">${opts.join('')}</select>`;
+    el.innerHTML = `<select class="proj-mobile-select" onchange="selectProject(this.value);updateHash()">${opts.join('')}</select>`;
     if (anyLoading) setTimeout(loadProjects, 3000);
     return;
   }
 
   el.innerHTML =
-    `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="activeProject='__all__';renderProjectTabs();renderProjectPRs();updateHash()">
+    `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="selectProject('__all__');updateHash()">
       All <span class="count">${allTotal}</span>${allDot}
     </div>` +
     repoInfos.map(r => {
@@ -1320,7 +1605,7 @@ function renderProjectTabs() {
       const isWatched = watchedRepos.has(r.repo);
       const watchIcon = isWatched ? '<span style="color:var(--yellow)" title="Polling active">👁</span> ' : '';
       const loadingDot = r.loading ? ' <span style="color:var(--yellow)">⟳</span>' : '';
-      return `<div class="proj-tab${isActive?' active':''}" onclick="activeProject='${r.repo}';renderProjectTabs();renderProjectPRs();updateHash()">
+      return `<div class="proj-tab${isActive?' active':''}" onclick="selectProject('${r.repo}');updateHash()">
         ${watchIcon}${escHtml(r.short)} <span class="count">${r.count}</span>${loadingDot}
       </div>`;
     }).join('');
@@ -1328,6 +1613,7 @@ function renderProjectTabs() {
 }
 
 function selectProject(name) {
+  _dismissTooltips();
   activeProject = name;
   renderProjectTabs();
   renderProjectPRs();
@@ -1477,7 +1763,7 @@ function renderPRTable(prs) {
     if (pr.active_session) {
       const s = pr.active_session;
       const sCost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
-      sessionBadge = `<span class="hover-popup"><a href="#" onclick="event.stopPropagation();selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'),true);return false" style="font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px;background:${s.status==='running'?'var(--yellow)33':'var(--bg3)'};color:${s.status==='running'?'var(--yellow)':'var(--fg3)'}">${s.type}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:180px"><div><strong>${s.type}</strong> — ${s.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id.slice(0,12)}</div>${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}</span></span>`;
+      sessionBadge = `<span class="hover-popup"><a href="javascript:void(0)" onclick="event.stopPropagation();selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'),true);return false" style="font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px;background:${s.status==='running'?'var(--yellow)33':'var(--bg3)'};color:${s.status==='running'?'var(--yellow)':'var(--fg3)'}">${s.type}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:180px"><div><strong>${s.type}</strong> — ${s.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id.slice(0,12)}</div>${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}</span></span>`;
     }
 
     pr._babysitting = activeBabysits.has(`${pr.repo}#${pr.number}`);
@@ -1486,7 +1772,7 @@ function renderPRTable(prs) {
     return `<tr style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">
       <td>${babysitDot}<a href="#pr/${pr.repo}/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="font-weight:700;color:var(--accent)">#${pr.number}</a></td>
       <td><span style="font-size:.7rem;color:var(--fg3)">${escHtml(repoShort)}</span></td>
-      <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(pr.title)}</td>
+      <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="#pr/${pr.repo}/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="color:var(--fg);text-decoration:none">${escHtml(pr.title)}</a></td>
       <td style="text-align:center">${ciDot}</td>
       <td>${escHtml(pr.author)}</td>
       <td style="text-align:center">${threadsBadge}</td>
@@ -1542,7 +1828,7 @@ function renderPRCard(pr) {
       <span class="type-badge ${s.type}">${s.type}</span>
       session ${s.id.slice(0,8)}
       <span class="hover-popup">
-        <a href="#" onclick="selectSession('${s.id}');return false">View</a>
+        <a href="javascript:void(0)" onclick="selectSession('${s.id}');return false">View</a>
         <span class="popup-card" style="text-align:left;white-space:normal;min-width:200px">
           <div><strong>${s.type}</strong> — ${s.status}</div>
           <div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id}</div>
@@ -1584,10 +1870,10 @@ function renderPRCard(pr) {
   const pendingHtml = pjobs.map(j =>
     `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
       <span class="type-badge ${j.type}">${j.type}</span>
-      <a href="#" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+      <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
       <span style="color:var(--fg3)">${j.signal||''}</span>
       <span class="status-dot ${j.status}"></span> ${j.status}
-      ${j.session_id ? `<a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+      ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
       <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
     </div>`
   ).join('');
@@ -1602,7 +1888,7 @@ function renderPRCard(pr) {
       <span class="pr-ci ${ciClass}">${ciLabel}</span>
       ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
     </div>
-    <div class="pr-title-line" style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">${escHtml(pr.title)}</div>
+    <a class="pr-title-line" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false" style="display:block;color:var(--fg);text-decoration:none">${escHtml(pr.title)}</a>
     <div class="pr-status-inline">
       <span class="pr-si-ci ${ciClass}" title="CI">${{success:'✅',failure:'❌',pending:'⏳',none:'—'}[ciClass]} CI</span>
       <span class="pr-si-sep">·</span>
@@ -1776,6 +2062,7 @@ function togglePR(key) {
 }
 
 async function showPRView(repo, number, refresh) {
+  _dismissTooltips();
   const hash = `pr/${repo}/${number}`;
   if (_lastHash !== hash) { _lastHash = hash; history.pushState(null, '', '#' + hash); }
   const el = document.getElementById('proj-content');
@@ -1986,10 +2273,10 @@ function renderPRView(pr) {
     ${pjobs.length ? `<div style="margin-bottom:.5rem">${pjobs.map(j =>
       `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
         <span class="type-badge ${j.type}">${j.type}</span>
-        <a href="#" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+        <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
         <span style="color:var(--fg3)">${j.signal||''}</span>
         <span class="status-dot ${j.status}"></span> ${j.status}
-        ${j.session_id ? `<a href="#" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+        ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
         <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
       </div>`).join('')}</div>` : ''}
     <div class="pr-actions" style="margin-bottom:.75rem">
@@ -2383,7 +2670,7 @@ function renderGwHistoryTable() {
     <td><span style="background:${SIG_COLORS[e.signal]||'#374151'}33;color:${SIG_COLORS[e.signal]||'#94a3b8'};font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px">${e.signal}</span></td>
     <td>${e.route ? '<code>'+escHtml(e.route)+'</code>' : '\u2014'}</td>
     <td>${e.result}</td>
-    <td style="font-size:.78rem;color:var(--fg3)">${escHtml(e.detail||'')}${e.job_id ? ` <a href="#" onclick="setJobFilter('');switchMainTab(document.querySelector('[data-pane=jobs]'));return false" title="Job #${e.job_id}">job&nbsp;#${e.job_id}</a>` : ''}</td>
+    <td style="font-size:.78rem;color:var(--fg3)">${escHtml(e.detail||'')}${e.job_id ? ` <a href="javascript:void(0)" onclick="setJobFilter('');switchMainTab(document.querySelector('[data-pane=jobs]'));return false" title="Job #${e.job_id}">job&nbsp;#${e.job_id}</a>` : ''}</td>
   </tr>`).join('') : '<tr><td colspan="8" style="color:var(--fg3);text-align:center;padding:2rem">No events</td></tr>';
 
   // Pager
@@ -3230,25 +3517,36 @@ async function saveProjectsConfig() {
 }
 
 // --- Notifications ---
+let _notifReconnectDelay = 1000;  // backoff state for SSE reconnect
+
 function initNotifications() {
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission();
   }
+  _connectNotifSource();
+}
+
+function _connectNotifSource() {
   if (notifSource) { notifSource.close(); notifSource = null; }
   notifSource = new EventSource('/api/notifications');
   notifSource.onmessage = (e) => {
+    _notifReconnectDelay = 1000;  // reset backoff on successful message
     try {
       const msg = JSON.parse(e.data);
       if (msg.event === 'notification') handleNotification(msg.data);
-      if (msg.event === 'reload') location.reload();
+      if (msg.event === 'reload') location.reload();  // intentional: UI files changed on server
     } catch {}
   };
   notifSource.onerror = () => {
-    // Server went away (restart) — poll until it's back, then reload
+    // Connection lost (network blip, server restart) — reconnect with exponential backoff.
+    // Do NOT reload the page here: a flaky connection would cause constant refreshes.
+    // If the server restarted AND the UI files changed, the server will send a 'reload' event
+    // once we reconnect, which will trigger location.reload() naturally.
     notifSource.close();
-    const poll = setInterval(() => {
-      fetch('/health').then(r => { if (r.ok) { clearInterval(poll); location.reload(); } }).catch(() => {});
-    }, 1500);
+    notifSource = null;
+    const delay = _notifReconnectDelay;
+    _notifReconnectDelay = Math.min(_notifReconnectDelay * 2, 30000);  // cap at 30s
+    setTimeout(_connectNotifSource, delay);
   };
 }
 
@@ -3389,7 +3687,7 @@ async function loadCrons() {
       ? `<code style="font-size:.72rem">${escHtml(c.command||'')}</code>`
       : `<span style="font-size:.72rem">${escHtml((c.prompt||'').slice(0,60))}${(c.prompt||'').length>60?'...':''}</span>`;
     return `<tr style="${enabledStyle}">
-      <td><strong><a href="#" onclick="editCron(${i});return false" style="color:var(--fg);text-decoration:none" title="Edit">${escHtml(c.name)}</a></strong></td>
+      <td><strong><a href="javascript:void(0)" onclick="editCron(${i});return false" style="color:var(--fg);text-decoration:none" title="Edit">${escHtml(c.name)}</a></strong></td>
       <td><code style="font-size:.72rem">${escHtml(c.schedule)}</code></td>
       <td><span class="type-badge ${c.type==='script'?'backport':'babysit'}">${c.type}</span></td>
       <td>${cmdDisplay}</td>
@@ -3636,7 +3934,7 @@ async function loadTriageState() {
       if (needsInput) label = '⏳ input';
       const cost = e.job_cost ? ` $${e.job_cost.toFixed(2)}` : '';
       const color = needsInput ? 'var(--purple)' : c;
-      if (e.session_id) return `<a href="#" onclick="selectSession('${e.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="color:${color};font-weight:600;font-size:.72rem">${label}</a><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
+      if (e.session_id) return `<a href="javascript:void(0)" onclick="selectSession('${e.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="color:${color};font-weight:600;font-size:.72rem">${label}</a><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
       return `<span style="color:${color};font-weight:600;font-size:.72rem">${label}</span><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
     })();
     const actions = e.verdict === 'ACTIONABLE'
@@ -3937,11 +4235,15 @@ window.addEventListener('beforeunload', () => {
   if (notifSource) { notifSource.close(); notifSource = null; }
 });
 
-// Auto-switch table↔cards when window is resized
+// Auto-switch table↔cards and tab→dropdown when window is resized
 let _resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(_resizeTimer);
-  _resizeTimer = setTimeout(() => renderProjectPRs(), 150);
+  _resizeTimer = setTimeout(() => {
+    renderProjectTabs();
+    renderProjectPRs();
+    renderIssueRepoTabs();
+  }, 150);
 });
 
 // --- Init ---
@@ -3976,9 +4278,13 @@ let _issuesPaneInited = false;
 let _issuesJobBadges = {};      // issue_url -> {job_id, status}
 let _issueViewMode = 'table';   // 'cards' | 'table'
 
+let _issuesPaneReady = null;   // Promise resolved when initIssuesPane finishes
+
 async function initIssuesPane() {
   if (!_issuesPaneInited) {
     _issuesPaneInited = true;
+    let _resolve;
+    _issuesPaneReady = new Promise(r => { _resolve = r; });
     // Build repo list from projects
     const projects = await api('/projects');
     _issuesRepos = [];
@@ -3991,6 +4297,8 @@ async function initIssuesPane() {
     _issuesRepo = _issuesRepos[0]?.repo || '';
     renderIssueRepoTabs();
     if (_issuesRepo) await loadIssues();
+    updateHash();
+    _resolve();
   } else {
     renderIssueRepoTabs();
     renderIssues();
@@ -4000,17 +4308,33 @@ async function initIssuesPane() {
 function renderIssueRepoTabs() {
   const el = document.getElementById('issues-repo-tabs');
   if (!el) return;
-  el.innerHTML = _issuesRepos.map(r =>
-    `<button class="issues-repo-tab${r.repo === _issuesRepo ? ' active' : ''}"
+
+  // Mobile: render a compact <select> dropdown instead of a tab row
+  if (window.innerWidth <= 640) {
+    const opts = _issuesRepos.map(r => {
+      const count = (_issuesData[r.repo] || []).length;
+      const countStr = count > 0 ? ` (${count})` : '';
+      const sel = r.repo === _issuesRepo ? ' selected' : '';
+      return `<option value="${escHtml(r.repo)}"${sel}>${escHtml(r.repo.split('/')[1])}${countStr}</option>`;
+    });
+    el.innerHTML = `<select class="proj-mobile-select" onchange="selectIssuesRepo(this.value)">${opts.join('')}</select>`;
+    return;
+  }
+
+  el.innerHTML = _issuesRepos.map(r => {
+    const count = (_issuesData[r.repo] || []).length;
+    const countBadge = count > 0 ? ` <span class="count">${count}</span>` : '';
+    return `<button class="proj-tab${r.repo === _issuesRepo ? ' active' : ''}"
       onclick="selectIssuesRepo('${escHtml(r.repo)}')"
-      title="${escHtml(r.repo)}">${escHtml(r.repo.split('/')[1])}</button>`
-  ).join('');
+      title="${escHtml(r.repo)}">${escHtml(r.repo.split('/')[1])}${countBadge}</button>`;
+  }).join('');
 }
 
 async function selectIssuesRepo(repo) {
   _issuesRepo = repo;
   renderIssueRepoTabs();
   await loadIssues();
+  updateHash();
 }
 
 async function loadIssues(force = false) {
@@ -4024,6 +4348,7 @@ async function loadIssues(force = false) {
     _issuesData[_issuesRepo] = data.issues || [];
     // Also refresh any active job badges for this repo
     await _refreshIssueJobBadges();
+    renderIssueRepoTabs();  // update counts in tabs
     renderIssues();
   } catch(e) {
     if (el) el.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error loading issues: ${escHtml(String(e))}</div>`;
@@ -4049,32 +4374,56 @@ async function _refreshIssueJobBadges() {
   } catch(e) { /* silent */ }
 }
 
+const _ISSUE_TABLE_ID = 'issue-table';
+_colFilterCallbacks[_ISSUE_TABLE_ID] = () => renderIssues();
+
 function renderIssues() {
   const el = document.getElementById('issues-content');
   if (!el) return;
-  const issues = _issuesData[_issuesRepo] || [];
+  let issues = _issuesData[_issuesRepo] || [];
   if (!issues.length) {
     el.innerHTML = '<div class="chat-empty">No issues found.</div>';
     return;
   }
-  const labelQ = (document.getElementById('issues-label-filter')?.value || '').toLowerCase().trim();
-  const searchQ = (document.getElementById('issues-search')?.value || '').toLowerCase().trim();
 
-  const filtered = issues.filter(issue => {
-    if (searchQ && !issue.title.toLowerCase().includes(searchQ)) return false;
-    if (labelQ && !issue.labels.some(l => l.toLowerCase().includes(labelQ))) return false;
-    return true;
+  // Legacy free-text search (keep the search bar working)
+  const searchQ = (document.getElementById('issues-search')?.value || '').toLowerCase().trim();
+  if (searchQ) {
+    issues = issues.filter(i => i.title.toLowerCase().includes(searchQ) ||
+      (i.labels || []).some(l => l.toLowerCase().includes(searchQ)));
+  }
+
+  // Populate filterable values for the column-filter dropdowns
+  const TID = _ISSUE_TABLE_ID;
+  _colFilterValues[TID + '.State']    = [...new Set(issues.map(i => i.state || 'OPEN'))].sort();
+  _colFilterValues[TID + '.Labels']   = [...new Set(issues.flatMap(i => i.labels || []))].sort();
+  _colFilterValues[TID + '.Author']   = [...new Set(issues.map(i => i.author).filter(Boolean))].sort();
+
+  // Apply column filters + sort
+  issues = _applyColFilters(TID, issues, (row, col) => {
+    if (col === '#')        return row.number;
+    if (col === 'State')    return row.state || 'OPEN';
+    if (col === 'Title')    return row.title;
+    if (col === 'Labels')   return row.labels || [];
+    if (col === 'Author')   return row.author || '';
+    if (col === 'Comments') return row.comments || 0;
+    if (col === 'Updated')  return row.updated_at || '';
+    return '';
   });
 
-  if (!filtered.length) {
+  // Render filter-tag bar (reuse existing element if present)
+  const filterBarEl = document.getElementById('issues-col-filter-bar');
+  if (filterBarEl) filterBarEl.innerHTML = _renderFilterBar(TID);
+
+  if (!issues.length) {
     el.innerHTML = '<div class="chat-empty">No issues match the current filter.</div>';
     return;
   }
 
   if (_issueViewMode === 'table' && window.innerWidth >= 700) {
-    el.innerHTML = renderIssueTable(filtered);
+    el.innerHTML = renderIssueTable(issues);
   } else {
-    el.innerHTML = filtered.map(issue => renderIssueCard(issue)).join('');
+    el.innerHTML = issues.map(issue => renderIssueCard(issue)).join('');
   }
 }
 
@@ -4115,7 +4464,7 @@ function renderIssueTable(issues) {
       const click = jobInfo.session_id
         ? `selectSession('${jobInfo.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));`
         : `switchMainTab(document.querySelector('[data-pane=jobs]'));`;
-      jobBadgeHtml = `<a href="#" onclick="${click}return false"
+      jobBadgeHtml = `<a href="javascript:void(0)" onclick="${click}return false"
         class="issue-job-badge" style="background:${color}22;color:${color}"
         title="#${jobInfo.job_id} ${jobInfo.status}">${icon} #${jobInfo.job_id}</a>`;
     }
@@ -4130,11 +4479,11 @@ function renderIssueTable(issues) {
 
     return `<tr>
       <td style="font-family:var(--mono);font-size:.72rem;color:var(--fg3);white-space:nowrap">
-        <a href="${escHtml(issueUrl)}" target="_blank" rel="noopener" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
+        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
       </td>
       <td><span class="issue-state-badge ${stateClass}">${stateLabel}</span></td>
       <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-        <a href="${escHtml(issueUrl)}" target="_blank" rel="noopener" class="issue-title" style="font-size:.82rem">${escHtml(issue.title)}</a>
+        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" class="issue-title" style="font-size:.82rem" title="View details">${escHtml(issue.title)}</a>
       </td>
       <td><div class="issue-labels">${labelsHtml}</div></td>
       <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${escHtml(issue.author || '')}</td>
@@ -4147,8 +4496,14 @@ function renderIssueTable(issues) {
 
   return `<table class="jobs-table issue-table">
     <thead><tr>
-      <th>#</th><th>State</th><th>Title</th><th>Labels</th>
-      <th>Author</th><th>Comments</th><th>Updated</th><th>Job</th><th>Actions</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'#','#')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'State','State')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'Title','Title')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'Labels','Labels')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'Author','Author')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'Comments','Comments')}</th>
+      <th>${_renderColHeader(_ISSUE_TABLE_ID,'Updated','Updated')}</th>
+      <th>Job</th><th>Actions</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -4178,7 +4533,7 @@ function renderIssueCard(issue) {
     const click = jobInfo.session_id
       ? `selectSession('${jobInfo.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));`
       : `switchMainTab(document.querySelector('[data-pane=jobs]'));`;
-    jobBadgeHtml = `<a href="#" onclick="${click}return false"
+    jobBadgeHtml = `<a href="javascript:void(0)" onclick="${click}return false"
       class="issue-job-badge" style="background:${color}22;color:${color}"
       title="View agent session">${escHtml(label)}</a>`;
   }
@@ -4190,9 +4545,9 @@ function renderIssueCard(issue) {
 
   return `<div class="issue-card" id="issue-card-${issue.number}">
   <div class="issue-header">
-    <span class="issue-num" title="Issue #${issue.number}">#${issue.number}</span>
+    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
     <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
-    <a class="issue-title" href="${escHtml(issueUrl)}" target="_blank" rel="noopener" title="${escHtml(issue.title)}">${escHtml(issue.title)}</a>
+    <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" title="View details">${escHtml(issue.title)}</a>
   </div>
   ${labelsHtml ? `<div class="issue-labels">${labelsHtml}</div>` : ''}
   ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
@@ -4220,6 +4575,130 @@ function _contrastColor(hex) {
   const b = parseInt(hex.slice(4,6), 16);
   return (r * 299 + g * 587 + b * 114) / 1000 > 128 ? '#0f172a' : '#f8fafc';
 }
+
+// ---------------------------------------------------------------------------
+// Issue detail panel
+// ---------------------------------------------------------------------------
+
+let _issueDetailRepo = '';
+let _issueDetailNumber = 0;
+
+function _renderMarkdown(text, repo) {
+  // Minimal markdown: headings, bold, code blocks, inline code, ref links
+  if (!text) return '';
+  return escHtml(text)
+    .replace(/^#{1,6} (.+)$/gm, '<strong>$1</strong>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code style="background:var(--bg3);padding:1px 4px;border-radius:3px;font-size:.85em">$1</code>')
+    .replace(/https:\/\/github\.com\/([a-zA-Z0-9_.\-]+\/[a-zA-Z0-9_.\-]+)\/(?:pull|issues)\/(\d+)/g,
+      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">#${n}</a>`)
+    .replace(/([a-zA-Z0-9_.\-]+\/[a-zA-Z0-9_.\-]+)#(\d+)/g,
+      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">${r}#${n}</a>`)
+    .replace(/(?<![/"#\w])#(\d+)\b/g,
+      (_, n) => repo ? `<a href="#ref/${repo}/${n}" title="#${n}">#${n}</a>` : `#${n}`);
+}
+
+async function openIssueDetail(repo, number, title) {
+  _dismissTooltips();
+  _issueDetailRepo = repo;
+  _issueDetailNumber = number;
+
+  const panel = document.getElementById('issue-detail-panel');
+  const body  = document.getElementById('issue-detail-body');
+  const backTitle = document.getElementById('issue-detail-back-title');
+  const split = document.getElementById('issues-split');
+
+  if (backTitle) backTitle.textContent = `#${number} ${title || ''}`;
+  if (body) body.innerHTML = '<div class="chat-empty">Loading…</div>';
+  panel.style.display = 'flex';
+  split.classList.add('detail-open');
+  updateHash();
+
+  try {
+    const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${number}`);
+    if (body) body.innerHTML = renderIssueDetailContent(data);
+  } catch(e) {
+    if (body) body.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
+  }
+}
+
+function closeIssueDetail() {
+  const panel = document.getElementById('issue-detail-panel');
+  const split = document.getElementById('issues-split');
+  panel.style.display = 'none';
+  split.classList.remove('detail-open');
+  _issueDetailRepo = '';
+  _issueDetailNumber = 0;
+  updateHash();
+}
+
+function renderIssueDetailContent(issue) {
+  const stateClass = issue.state === 'OPEN' ? 'issue-state-open' : 'issue-state-closed';
+  const stateLabel = issue.state === 'OPEN' ? 'Open' : 'Closed';
+  const age = formatAge(new Date(issue.updated_at).getTime() / 1000);
+  const issueUrl = issue.url;
+
+  const labelsHtml = issue.labels.map(l => {
+    const hex = issue.label_colors?.[l] || '888888';
+    return `<span class="issue-label" style="background:#${hex}22;color:#${hex};border-color:#${hex}44">${escHtml(l)}</span>`;
+  }).join('');
+
+  const jobInfo = _issuesJobBadges[issueUrl];
+  const disableImpl = !!(jobInfo && jobInfo.status === 'running');
+
+  const bodyHtml = issue.body
+    ? `<div>
+        <div class="issue-detail-section-title">Description</div>
+        <div class="issue-detail-markdown">${renderGFM(issue.body, _issueDetailRepo)}</div>
+       </div>`
+    : '';
+
+  const commentsHtml = issue.comments?.length
+    ? `<div>
+        <div class="issue-detail-section-title">Comments (${issue.comments_count})</div>
+        ${issue.comments.map(c => {
+          const cAge = formatAge(new Date(c.created_at).getTime() / 1000);
+          return `<div class="issue-comment">
+            <div class="issue-comment-meta">
+              <span class="issue-comment-author">${escHtml(c.author)}</span>
+              <span>${escHtml(cAge)}</span>
+              <a href="${escHtml(c.url)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-size:.7rem">↗</a>
+            </div>
+            <div class="issue-comment-body">${renderGFM(c.body, _issueDetailRepo)}</div>
+          </div>`;
+        }).join('')}
+       </div>`
+    : '';
+
+  return `
+    <div class="issue-detail-header">
+      <div class="issue-detail-title">${escHtml(issue.title)}</div>
+      <div class="issue-detail-meta">
+        <span class="issue-state-badge ${stateClass}">${stateLabel}</span>
+        <span>👤 ${escHtml(issue.author)}</span>
+        <span>🕒 ${escHtml(age)}</span>
+        ${issue.comments_count ? `<span>💬 ${issue.comments_count}</span>` : ''}
+        <a href="${escHtml(issueUrl)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none" title="Open on GitHub">↗ GitHub</a>
+      </div>
+      ${labelsHtml ? `<div class="issue-labels">${labelsHtml}</div>` : ''}
+    </div>
+    ${bodyHtml}
+    ${commentsHtml}
+    <div class="issue-detail-actions">
+      <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+        title="Queue a fix-issue job">🔧 Implement</button>
+      <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+        title="Queue an agent to analyse and comment">💬 Discuss</button>
+    </div>
+  `;
+}
+
+// Close detail panel on Escape
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && _issueDetailNumber) closeIssueDetail();
+});
 
 async function issueAction(repo, number, action, title) {
   const btn = event.currentTarget;
