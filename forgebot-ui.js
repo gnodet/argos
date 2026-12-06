@@ -1897,16 +1897,10 @@ function renderPRCard(pr) {
       </span>
       <span class="pr-ci ${ciClass}">${ciLabel}</span>
       ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
+      ${reviewBadges ? `<span class="pr-si-reviews">${reviewBadges}</span>` : ''}
+      ${threads>0?`<span class="pr-threads">${threads} 💬</span>`:''}
     </div>
-    <a class="pr-title-line" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false" style="display:block;color:var(--fg);text-decoration:none">${escHtml(pr.title)}</a>
-    <div class="pr-status-inline">
-      <span class="pr-si-ci ${ciClass}" title="CI">${{success:'✅',failure:'❌',pending:'⏳',none:'—'}[ciClass]} CI</span>
-      <span class="pr-si-sep">·</span>
-      ${reviewBadges ? `<span class="pr-si-reviews" title="Reviews">${reviewBadges}</span><span class="pr-si-sep">·</span>` : ''}
-      <span class="pr-si-threads ${threads>0?'has-threads':''}" title="Unresolved threads">${threads>0?`💬 ${threads}`:'💬 —'}</span>
-      <span class="pr-si-sep">·</span>
-      <span class="pr-si-merge" title="Mergeable">${pr.mergeable==='MERGEABLE'?'<span style="color:var(--green)">⬆ Merge</span>':pr.mergeable==='CONFLICTING'?'<span style="color:var(--red)">⚠ Conflict</span>':'<span style="color:var(--fg3)">⬆ ?</span>'}</span>
-    </div>
+    <a class="pr-title-line" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">${escHtml(pr.title)}</a>
     <div class="pr-meta">
       <span>${escHtml(pr.author)}</span>
       <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
@@ -4557,11 +4551,11 @@ function renderIssueCard(issue) {
 
   return `<div class="issue-card" id="issue-card-${issue.number}">
   <div class="issue-header">
-    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
+    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false">#${issue.number}</a>
     <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
-    <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" title="View details">${escHtml(issue.title)}</a>
+    ${labelsHtml ? `<span class="issue-labels">${labelsHtml}</span>` : ''}
   </div>
-  ${labelsHtml ? `<div class="issue-labels">${labelsHtml}</div>` : ''}
+  <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" title="View details">${escHtml(issue.title)}</a>
   ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
   <div class="issue-meta">
     <span title="Author">👤 ${escHtml(issue.author || '?')}</span>

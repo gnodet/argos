@@ -271,13 +271,18 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
 .pr-card .pr-num { font-weight: 700; color: var(--accent); font-size: .85rem; white-space: nowrap; cursor: pointer; }
 .pr-card .pr-repo-badge { font-size: .65rem; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: var(--bg3); color: var(--fg2); white-space: nowrap; }
 .pr-card .pr-title { font-size: .85rem; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: break-word; }
-.pr-title-line { font-size: .85rem; font-weight: 600; margin: .25rem 0 .2rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.35; }
-.pr-status-inline { display: flex; align-items: center; gap: .3rem; font-size: .72rem; flex-wrap: wrap; margin-bottom: .2rem; }
-.pr-si-sep { color: var(--fg3); }
-.pr-si-ci.success { color: var(--green); }
-.pr-si-ci.failure { color: var(--red); }
-.pr-si-ci.pending { color: var(--yellow); }
-.pr-si-threads.has-threads { color: var(--orange); font-weight: 600; }
+/* PR title: full-width block, wraps freely, no clamp */
+.pr-title-line {
+  font-size: .88rem;
+  font-weight: 600;
+  color: var(--fg);
+  text-decoration: none;
+  display: block;
+  overflow-wrap: break-word;
+  line-height: 1.4;
+  margin: .2rem 0;
+}
+.pr-title-line:hover { color: var(--accent); text-decoration: underline; }
 .pr-si-reviews { display: flex; gap: .25rem; }
 .pr-card .pr-ci { font-size: .75rem; font-weight: 700; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
 .pr-card .pr-ci.success { background: #15803d33; color: var(--green); }
@@ -779,14 +784,16 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
 .issue-state-open  { background: #22c55e22; color: #22c55e; border: 1px solid #22c55e55; }
 .issue-state-closed { background: var(--bg3); color: var(--fg3); border: 1px solid var(--bg3); }
 
+/* Issue title: same as PR title — full-width block, wraps freely */
 .issue-title {
   font-size: .88rem;
   font-weight: 600;
   color: var(--fg);
   text-decoration: none;
-  flex: 1;
-  min-width: 0;
+  display: block;
   overflow-wrap: break-word;
+  line-height: 1.4;
+  margin: .2rem 0;
 }
 .issue-title:hover { color: var(--accent); text-decoration: underline; }
 
