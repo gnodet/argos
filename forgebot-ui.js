@@ -1481,6 +1481,7 @@ function _selectProjectMobile(name) {
 function renderMobileProjectHub(repo) {
   const el = document.getElementById('mobile-project-hub');
   if (!el) return;
+  el.scrollTop = 0;   // reset before injecting new content
   const short = repo.split('/').pop();
 
   // Gather counts from already-loaded data
@@ -1506,15 +1507,17 @@ function renderMobileProjectHub(repo) {
   el.innerHTML = `
     <div class="mph-repo-header">${escHtml(short)}</div>
     <div class="mph-group">
-      ${tile('📋', 'Pull Requests', prOpen, true, `_mobileHubNav('prs')`)}
-      ${tile('🐛', 'Issues', issueCount, true, `_mobileHubNav('issues')`)}
-      ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat')`)}
-      ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs')`)}
+      ${tile('📋', 'Pull Requests', prOpen, true, `_mobileHubNav('prs','${escHtml(repo)}')`)}
+      ${tile('🐛', 'Issues', issueCount, true, `_mobileHubNav('issues','${escHtml(repo)}')`)}
+      ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat','${escHtml(repo)}')`)}
+      ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs','${escHtml(repo)}')`)}
     </div>`;
 }
 
 // Navigate from hub tile to a sub-view (slide L1 → L2)
-function _mobileHubNav(section) {
+function _mobileHubNav(section, repo) {
+  // Always re-sync activeProject from the tile that was tapped
+  if (repo && repo !== '__all__') activeProject = repo;
   document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
   if (section === 'prs') {
     _slideTo(2);
@@ -1523,8 +1526,6 @@ function _mobileHubNav(section) {
     _syncMobileFilterBar();
     updateHash();
   } else if (section === 'issues') {
-    // Sync _issuesRepo to the current project before switching panes so that
-    // initIssuesPane (already-inited path) renders the right repo immediately.
     if (activeProject && activeProject !== '__all__') {
       _issuesRepo = activeProject;
     }
@@ -1560,6 +1561,7 @@ function _mobileSlideOutThenSwitch(targetPane, hashPath) {
 function renderMobileProjectList() {
   const el = document.getElementById('mobile-project-list');
   if (!el) return;
+  el.scrollTop = 0;   // reset before injecting new content
   if (!projectsData || projectsData.length === 0) {
     el.innerHTML = '<div class="chat-empty" style="margin-top:2rem">Loading projects…</div>';
     return;
@@ -2490,6 +2492,7 @@ function _projContentEl() {
 function renderProjectPRs() {
   if (_prViewActive) return;
   const el = _projContentEl();
+  if (el) el.scrollTop = 0;   // reset before injecting new content
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'
     ? projectsData.reduce((s, p) => s + (p.loading||0), 0)
