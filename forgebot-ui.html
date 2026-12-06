@@ -2,16 +2,59 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ForgeBot</title>
+
+<!-- PWA / iOS standalone mode — hides Safari URL bar when added to home screen -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ForgeBot">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f172a">
+
+<!-- iOS home screen icon (place forgebot-icon.png in the same dir, or reuse any 180×180 PNG) -->
+<link rel="apple-touch-icon" href="/forgebot-icon.png">
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css">
+<script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/highlight.min.js"></script>
 <link rel="stylesheet" href="/forgebot-ui.css">
 </head>
 <body>
 
 <div class="pr-tooltip" id="pr-tooltip"></div>
+<div class="pr-tooltip" id="issue-tooltip"></div>
 
-<!-- Header + Tabs -->
+<!-- Mobile top chrome: single fixed wrapper with one backdrop-filter layer -->
+<div class="mobile-topchrome" id="mobile-topchrome">
+<!-- Mobile floating top bar (hidden on desktop) -->
+<div class="mobile-topbar" id="mobile-topbar">
+  <button class="mobile-topbar-back hidden" id="mobile-back-btn" onclick="mobileGoBack()" title="Back">‹</button>
+  <span class="mobile-topbar-title" id="mobile-topbar-title">ForgeBot</span>
+  <div class="mobile-topbar-menu" id="mobile-topbar-menu">
+    <button class="mobile-topbar-menu-btn" onclick="toggleMobileMenu(event)" title="More">⋯</button>
+    <div class="mobile-topbar-dropdown" id="mobile-topbar-dropdown">
+      <div class="mobile-menu-section-label">Switch to</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('projects')">📋 Projects</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('prs')">📋 PRs</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('issues')">🐛 Issues</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('chat')">💬 Chat</div>
+      <div class="mobile-menu-divider"></div>
+      <div class="mobile-menu-section-label">Tools</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('jobs')">⚙ Jobs</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('gateway')">🔗 Gateway</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('crons')">⏱ Crons</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('triage')">📬 Triage</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('costs')">💰 Costs</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('worktrees')">🌿 Worktrees</div>
+      <div class="mobile-menu-item" onclick="mobileNavTo('settings')">⚙ Settings</div>
+    </div>
+  </div>
+</div>
+<!-- Mobile filter bar — second bar inside the same blur wrapper -->
+<div class="mobile-filter-bar" id="mobile-filter-bar"></div>
+</div><!-- /mobile-topchrome -->
+
+<!-- Header + Tabs (desktop) -->
 <div class="app-header">
   <span style="font-size:1.3rem">⚒</span>
   <h1>ForgeBot</h1>
@@ -27,23 +70,6 @@
     <div class="main-tab" data-pane="worktrees" onclick="switchMainTab(this)">Worktrees</div>
     <div class="main-tab" data-pane="settings" onclick="switchMainTab(this)">Settings</div>
   </div>
-  <div class="main-tabs-mobile" id="main-tabs-mobile">
-    <button class="main-tab-mobile-btn" onclick="toggleMobileNav(event)">
-      <span id="main-tab-mobile-label">PRs</span> ▾
-    </button>
-    <div class="main-tab-mobile-dropdown" id="main-tab-mobile-dropdown">
-      <div class="main-tab-mobile-item" data-pane="projects" onclick="switchMainTab(document.querySelector('[data-pane=projects]'))">PRs</div>
-      <div class="main-tab-mobile-item" data-pane="issues" onclick="switchMainTab(document.querySelector('[data-pane=issues]'))">Issues</div>
-      <div class="main-tab-mobile-item" data-pane="chat" onclick="switchMainTab(document.querySelector('[data-pane=chat]'))">Chat</div>
-      <div class="main-tab-mobile-item" data-pane="jobs" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'))">Jobs</div>
-      <div class="main-tab-mobile-item" data-pane="gateway" onclick="switchMainTab(document.querySelector('[data-pane=gateway]'))">Gateway</div>
-      <div class="main-tab-mobile-item" data-pane="crons" onclick="switchMainTab(document.querySelector('[data-pane=crons]'))">Crons</div>
-      <div class="main-tab-mobile-item" data-pane="triage" onclick="switchMainTab(document.querySelector('[data-pane=triage]'))">Triage</div>
-      <div class="main-tab-mobile-item" data-pane="costs" onclick="switchMainTab(document.querySelector('[data-pane=costs]'))">Costs</div>
-      <div class="main-tab-mobile-item" data-pane="worktrees" onclick="switchMainTab(document.querySelector('[data-pane=worktrees]'))">Worktrees</div>
-      <div class="main-tab-mobile-item" data-pane="settings" onclick="switchMainTab(document.querySelector('[data-pane=settings]'))">Settings</div>
-    </div>
-  </div>
   <span style="margin-left:auto;font-size:.7rem;color:var(--fg3)" id="worker-status"></span>
 </div>
 
@@ -52,10 +78,11 @@
 
   <!-- Projects pane -->
   <div class="pane active" id="pane-projects">
+    <!-- Desktop: tabs + filters + content (hidden on mobile via CSS) -->
     <div class="proj-tabs" id="proj-tabs"></div>
     <div class="proj-filters">
       <button class="pf-search-toggle" onclick="togglePFSearch()" title="Search">🔍</button>
-      <input type="text" id="pf-search" placeholder="Filter by title, author, branch..." oninput="renderProjectPRs()">
+      <input type="text" id="pf-search" placeholder="Filter by title, author, branch..." oninput="_prsShown=50;renderProjectPRs()">
       <div style="margin-left:auto;display:flex;gap:.5rem;align-items:center">
         <span id="pf-watch-btn"></span>
         <span id="pf-count" style="font-size:.75rem;color:var(--fg3)"></span>
@@ -69,29 +96,51 @@
     <div class="proj-content" id="proj-content">
       <div class="chat-empty">Loading projects...</div>
     </div>
+    <!-- Mobile slide container: L0=project-list, L1=hub, L2=PR list/detail -->
+    <div class="mobile-slide-container" id="mobile-slide-container">
+      <div class="mobile-slide-rail" id="mobile-slide-rail">
+        <!-- L0: Project list -->
+        <div class="mobile-slide-screen" id="mobile-project-list">
+          <div class="chat-empty">Loading projects…</div>
+        </div>
+        <!-- L1: Project hub (overview tiles) -->
+        <div class="mobile-slide-screen" id="mobile-project-hub"></div>
+        <!-- L2: PR list / PR detail — same element as proj-content on mobile -->
+        <div class="mobile-slide-screen" id="mobile-proj-content"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Issues pane -->
   <div class="pane" id="pane-issues">
-    <div class="issues-toolbar">
-      <div class="issues-repo-tabs" id="issues-repo-tabs"></div>
-      <div class="issues-filters">
-        <select id="issues-state-filter" onchange="loadIssues()" title="Issue state">
-          <option value="OPEN">Open</option>
-          <option value="CLOSED">Closed</option>
-          <option value="ALL">All</option>
-        </select>
-        <input type="text" id="issues-label-filter" placeholder="Label filter..." oninput="renderIssues()" style="width:140px">
-        <input type="text" id="issues-search" placeholder="Search title..." oninput="renderIssues()" style="width:180px">
-        <button onclick="loadIssues(true)" title="Refresh issues" style="padding:.3rem .6rem">↻</button>
-        <span style="display:inline-flex;gap:1px;margin-left:.25rem">
-          <button id="issues-view-cards" onclick="setIssueView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
-          <button id="issues-view-table" onclick="setIssueView('table')" title="Compact view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
-        </span>
-      </div>
+    <div class="proj-tabs" id="issues-repo-tabs"></div>
+    <div class="issues-filters">
+      <select id="issues-state-filter" onchange="loadIssues()" title="Issue state">
+        <option value="OPEN">Open</option>
+        <option value="CLOSED">Closed</option>
+        <option value="ALL">All</option>
+      </select>
+      <input type="text" id="issues-search" placeholder="Search..." oninput="renderIssues()" style="width:180px">
+      <button onclick="loadIssues(true)" title="Refresh issues" style="padding:.3rem .6rem">↻</button>
+      <span style="display:inline-flex;gap:1px;margin-left:.25rem">
+        <button id="issues-view-cards" onclick="setIssueView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
+        <button id="issues-view-table" onclick="setIssueView('table')" title="Compact view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
+      </span>
     </div>
-    <div class="issues-content" id="issues-content">
-      <div class="chat-empty">Select a repo to view issues.</div>
+    <div class="col-filter-bar" id="issues-col-filter-bar" style="padding:.25rem .75rem;min-height:1.6rem"></div>
+    <div class="issues-split" id="issues-split">
+      <div class="issues-content" id="issues-content">
+        <div class="chat-empty">Select a repo to view issues.</div>
+      </div>
+      <div class="issue-detail-panel" id="issue-detail-panel" style="display:none">
+        <div class="issue-detail-back-bar">
+          <button onclick="closeIssueDetail()" title="Back to list">← Back</button>
+          <span class="issue-detail-back-title" id="issue-detail-back-title"></span>
+        </div>
+        <div class="issue-detail-body" id="issue-detail-body">
+          <div class="chat-empty">Loading…</div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -456,6 +505,19 @@
 
 <!-- Toast container -->
 <div id="toast-container" style="position:fixed;top:1rem;right:1rem;z-index:200;display:flex;flex-direction:column;gap:.5rem"></div>
+
+<!-- Mobile bottom tab bar (project-level: PRs / Issues / Chat) -->
+<div class="mobile-bottom-tabs" id="mobile-bottom-tabs">
+  <button class="mobile-bottom-tab active" data-mbt="prs" onclick="mobileBottomTab('prs')">
+    <span class="mbt-icon">📋</span>PRs
+  </button>
+  <button class="mobile-bottom-tab" data-mbt="issues" onclick="mobileBottomTab('issues')">
+    <span class="mbt-icon">🐛</span>Issues
+  </button>
+  <button class="mobile-bottom-tab" data-mbt="chat" onclick="mobileBottomTab('chat')">
+    <span class="mbt-icon">💬</span>Chat
+  </button>
+</div>
 
 <!-- New Session Modal -->
 <div class="modal-overlay" id="new-session-modal">

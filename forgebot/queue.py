@@ -894,11 +894,11 @@ def _build_prompt(job_type: str, repo: str, pr: int, branch: str,
         "base_ref": (pr_data or {}).get("base_ref", "main"),
     }
     with _prompts_lock:
-        if signal_name and signal_name in _prompts:
-            prompt = _prompts[signal_name].format(**vars)
-            return prompt + _format_pr_context(pr_data, repo, pr)
         if job_type in _prompts:
             prompt = _prompts[job_type].format(**vars)
+            return prompt + _format_pr_context(pr_data, repo, pr)
+        if signal_name and signal_name in _prompts:
+            prompt = _prompts[signal_name].format(**vars)
             return prompt + _format_pr_context(pr_data, repo, pr)
     signal_action_id = signal_name.lower() if signal_name else ""
     signal_action = _get_action(signal_action_id)

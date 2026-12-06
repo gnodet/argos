@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 import forgebot.config as cfg
 from .config import BIND, PORT, PID_FILE, MAX_WORKERS
 from .db import init_db, _sse_publish, log
+from . import github
 from .github import _load_projects, _load_pr_cache, _fetch_prs_bg, _fetch_prs_full, _pr_cache, _projects
 from .signals import load_registry, save_registry, _startup_reconcile
 from .webhooks import _load_secrets_from_env
@@ -97,11 +98,11 @@ def main() -> None:
 
     def _pr_cache_poller():
         all_repos = []
-        for proj in _projects:
+        for proj in github._projects:
             for repo in proj.get("repos", []):
                 if repo not in all_repos:
                     all_repos.append(repo)
-        has_cache = bool(_pr_cache)
+        has_cache = bool(github._pr_cache)
         if has_cache:
             log.info("PR cache: refreshing %d repos (from persisted cache)", len(all_repos))
         else:

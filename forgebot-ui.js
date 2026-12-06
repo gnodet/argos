@@ -1,9 +1,28 @@
+// ── Mobile slide navigation ───────────────────────────────────
+// Level 0 = project list, 1 = project hub, 2 = PR list / PR detail
+let _mobileLevel = 0;
+
+// ── Chat / session state ─────────────────────────────────────
 let currentSession = null;
 let sessions = [];
-// --- Chat UX state ---
 let _chatGrouped = localStorage.getItem('chatGrouped') === '1';
 let _chatStarred = new Set(JSON.parse(localStorage.getItem('chatStarred') || '[]'));
-let _chatSeen = JSON.parse(localStorage.getItem('chatSeen') || '{}');  // id -> last_seen_ts
+let _chatSeen = JSON.parse(localStorage.getItem('chatSeen') || '{}'); // id -> last_seen_ts
+
+function _slideTo(level, animate = true) {
+  if (!isMobile()) return;
+  const rail = document.getElementById('mobile-slide-rail');
+  if (!rail) return;
+  _mobileLevel = level;
+  if (!animate) rail.style.transition = 'none';
+  rail.style.transform = `translateX(${-level * 100}%)`;
+  if (!animate) {
+    void rail.offsetWidth;
+    rail.style.transition = '';
+  }
+  _syncMobileFilterBar();
+}
+
 function _saveChatStarred() { localStorage.setItem('chatStarred', JSON.stringify([..._chatStarred])); }
 function _saveChatSeen() { localStorage.setItem('chatSeen', JSON.stringify(_chatSeen)); }
 function _isChatUnread(s) {
@@ -33,6 +52,7 @@ function chatGoBack() {
   document.getElementById('pane-chat').classList.remove('chat-view-open');
   currentSession = null;
   renderSessionList();
+  _syncMobileState();
   updateHash();
 }
 // Open chat view on mobile (called by selectSession)
@@ -40,11 +60,35 @@ function _openChatView(title) {
   document.getElementById('pane-chat').classList.add('chat-view-open');
   const bt = document.getElementById('chat-back-title');
   if (bt) bt.textContent = title || '';
+  // Mobile: set topbar title to session title
+  setMobileTitle(title || 'Session', true);
 }
 let eventSource = null;
 let _sseReconnecting = false;
 let notifSource = null;
 let statusFilter = '';
+const SESSION_PAGE_SIZE = 50;
+let _sessionOffset = 0;
+let _sessionHasMore = false;
+let _sessionLoading = false;
+let _sessionObserver = null;
+
+// --- Generic infinite-scroll sentinel helper ---
+// Returns a cleanup function. scrollRoot = scrollable ancestor (or null for viewport).
+// loadMoreFn() is called when the sentinel becomes visible.
+function _makeInfiniteScrollSentinel(container, scrollRoot, loadMoreFn) {
+  const old = container.querySelector('.infinite-sentinel');
+  if (old) old.remove();
+  const sentinel = document.createElement('div');
+  sentinel.className = 'infinite-sentinel';
+  sentinel.style.cssText = 'height:1px;margin:0;padding:0;';
+  container.appendChild(sentinel);
+  const obs = new IntersectionObserver(entries => {
+    if (entries[0].isIntersecting) loadMoreFn();
+  }, { root: scrollRoot || null, threshold: 0 });
+  obs.observe(sentinel);
+  return () => { obs.disconnect(); sentinel.remove(); };
+}
 
 const TOOL_ICONS = {
   Read: '📄', Edit: '✏️', Write: '📝', Bash: '💻',
@@ -62,11 +106,76 @@ async function api(path, opts = {}) {
 }
 
 // --- Session list ---
-async function loadSessions() {
-  const params = (statusFilter && statusFilter !== 'starred') ? `?status=${statusFilter}` : '';
-  sessions = await api('/sessions' + params);
-  renderSessionList();
-  renderSidebarStats();
+async function loadSessions(reset = true) {
+  if (reset) {
+    _sessionOffset = 0;
+    sessions = [];
+  }
+  if (_sessionLoading) return;
+  _sessionLoading = true;
+  try {
+    // For polling (reset=false): refresh all already-loaded sessions (offset=0, limit=current count)
+    // For initial load / filter change (reset=true): start fresh at offset 0
+    const fetchOffset = 0;
+    const fetchLimit = reset ? SESSION_PAGE_SIZE : Math.max(SESSION_PAGE_SIZE, _sessionOffset);
+    const params = new URLSearchParams({ limit: fetchLimit, offset: fetchOffset });
+    if (statusFilter && statusFilter !== 'starred') params.set('status', statusFilter);
+    const result = await api('/sessions?' + params);
+    const incoming = result.sessions || result;  // backward compat if ever called against old server
+    _sessionHasMore = result.has_more || false;
+    if (reset) {
+      sessions = incoming;
+      _sessionOffset = SESSION_PAGE_SIZE;
+    } else {
+      // Refresh: replace known sessions, keep any extras already appended beyond the fetch window
+      const refreshedIds = new Set(incoming.map(s => s.id));
+      // Merge: incoming first (fresher), then any sessions beyond the fetch window
+      const tail = sessions.filter(s => !refreshedIds.has(s.id));
+      sessions = [...incoming, ...tail];
+    }
+    renderSessionList();
+    renderSidebarStats();
+    _setupSessionSentinel();
+  } finally {
+    _sessionLoading = false;
+  }
+}
+
+async function loadMoreSessions() {
+  if (_sessionLoading || !_sessionHasMore) return;
+  if (_sessionLoading) return;
+  _sessionLoading = true;
+  try {
+    const params = new URLSearchParams({ limit: SESSION_PAGE_SIZE, offset: _sessionOffset });
+    if (statusFilter && statusFilter !== 'starred') params.set('status', statusFilter);
+    const result = await api('/sessions?' + params);
+    const incoming = result.sessions || result;
+    _sessionHasMore = result.has_more || false;
+    // Append: dedup by id
+    const existingIds = new Set(sessions.map(s => s.id));
+    for (const s of incoming) {
+      if (!existingIds.has(s.id)) { sessions.push(s); existingIds.add(s.id); }
+    }
+    _sessionOffset += SESSION_PAGE_SIZE;
+    renderSessionList();
+    _setupSessionSentinel();
+  } finally {
+    _sessionLoading = false;
+  }
+}
+
+function _setupSessionSentinel() {
+  // Remove old observer
+  if (_sessionObserver) { _sessionObserver.disconnect(); _sessionObserver = null; }
+  const el = document.getElementById('session-list');
+  if (!el) return;
+  // Remove stale sentinel
+  const old = document.getElementById('session-list-sentinel');
+  if (old) old.remove();
+  if (!_sessionHasMore) return;
+  const cleanup = _makeInfiniteScrollSentinel(el, el.closest('.chat-sidebar') || el.parentElement, loadMoreSessions);
+  // Store cleanup as a named reference so it can be called if needed
+  _sessionObserver = { disconnect: cleanup };
 }
 
 function renderSidebarStats() {
@@ -130,6 +239,7 @@ function renderSessionList() {
 
   if (!_chatGrouped) {
     el.innerHTML = src.map(s => _sessionItemHtml(s, false)).join('');
+    _setupSessionSentinel();
     return;
   }
   // Group by project (repo)
@@ -163,6 +273,7 @@ function renderSessionList() {
     </div>`;
   }
   el.innerHTML = html;
+  _setupSessionSentinel();
 }
 
 function toggleSessionGroup(repo) {
@@ -248,7 +359,7 @@ function renderChat() {
     <span style="font-weight:600">${s.status}</span>
     <span class="type-badge ${s.type}">${s.type}</span>
     ${modeBadge}
-    ${s.repo ? (s.pr ? `<a href="#pr/${s.repo}/${s.pr}" style="color:var(--accent)">${s.repo}#${s.pr}</a>` : `<span>${s.repo}</span>`) : ''}
+    ${s.repo ? (s.pr ? `<a href="#${s.repo}/prs/${s.pr}" style="color:var(--accent)">${s.repo}#${s.pr}</a>` : `<span>${s.repo}</span>`) : ''}
     <span style="color:var(--fg3)">model:</span> <strong>${modelShort}</strong>
     ${s.turns ? `<span style="color:var(--fg3)">turns:</span> <strong>${s.turns}</strong>` : ''}
     ${cost ? `<span style="color:var(--fg3)">cost:</span> <strong style="color:var(--accent)">${cost}</strong>` : ''}
@@ -734,7 +845,11 @@ function _openColDropdown(e, tableId, col) {
 
   const fKey = `${tableId}.${col}`;
   const activeVals = _colFilters[fKey] || new Set();
-  const allVals = _colFilterValues[fKey] || [];
+  let allVals = _colFilterValues[fKey] || [];
+  // For Author columns: put the current user first
+  if (col === 'Author' && _ghUser) {
+    allVals = [_ghUser, ...allVals.filter(v => v !== _ghUser)];
+  }
 
   const dd = document.createElement('div');
   dd.className = 'col-dropdown open';
@@ -839,6 +954,10 @@ const _colFilterCallbacks = {};
 // --- Jobs ---
 let jobFilter = '';
 let jobPage = 0;
+let _jobsAll = [];      // cumulative job list for infinite scroll
+let _jobsTotal = 0;
+let _jobsHasMore = false;
+let _jobsLoading = false;
 const JOB_PAGE_SIZE = 50;
 const PRIORITY_LABELS = {1: 'manual', 2: 'review', 3: 'triage', 4: 'fix', 5: 'babysit', 6: 'backport'};
 const PRIORITY_COLORS = {1: 'p1', 2: 'p2', 3: 'p3', 4: 'p4', 5: 'p5', 6: 'p6'};
@@ -846,11 +965,12 @@ const PRIORITY_COLORS = {1: 'p1', 2: 'p2', 3: 'p3', 4: 'p4', 5: 'p5', 6: 'p6'};
 function setJobFilter(f) {
   jobFilter = f;
   jobPage = 0;
+  _jobsAll = [];
   document.querySelectorAll('.queue-tab').forEach(t => t.classList.toggle('active', t.dataset.f === f));
   loadJobs();
 }
 
-function setJobPage(p) {
+function setJobPage(p) {  // kept for backward compat but no longer called by UI
   jobPage = p;
   loadJobs();
 }
@@ -865,23 +985,32 @@ function formatDuration(seconds) {
   return h + 'h' + (m % 60) + 'm';
 }
 
-async function loadJobs() {
-  const offset = jobPage * JOB_PAGE_SIZE;
-  const params = new URLSearchParams({limit: JOB_PAGE_SIZE, offset});
-  if (jobFilter) params.set('status', jobFilter);
-  const [result, queue, settings] = await Promise.all([
-    api('/jobs?' + params),
-    api('/queue'),
-    api('/settings'),
-  ]);
-  const jobs = Array.isArray(result) ? result : (result.items || []);
-  const totalJobs = Array.isArray(result) ? jobs.length : (result.total || 0);
-  const isPaused = settings.paused;
+async function loadJobs(append = false) {
+  if (_jobsLoading) return;
+  if (!append) { _jobsAll = []; jobPage = 0; }
+  _jobsLoading = true;
+  try {
+    const offset = jobPage * JOB_PAGE_SIZE;
+    const params = new URLSearchParams({limit: JOB_PAGE_SIZE, offset});
+    if (jobFilter) params.set('status', jobFilter);
+    const [result, queue, settings] = await Promise.all([
+      api('/jobs?' + params),
+      api('/queue'),
+      api('/settings'),
+    ]);
+    const jobs = Array.isArray(result) ? result : (result.items || []);
+    const totalJobs = Array.isArray(result) ? jobs.length : (result.total || 0);
+    _jobsTotal = totalJobs;
+    _jobsHasMore = (_jobsAll.length + jobs.length) < totalJobs;
+    // Append deduped by id
+    const existing = new Set(_jobsAll.map(j => j.id));
+    for (const j of jobs) { if (!existing.has(j.id)) _jobsAll.push(j); }
+    const isPaused = settings.paused;
 
-  // Queue header
-  const hdr = document.getElementById('queue-header');
-  const total = queue.queued + queue.running;
-  hdr.innerHTML = `
+    // Queue header
+    const hdr = document.getElementById('queue-header');
+    const total = queue.queued + queue.running;
+    hdr.innerHTML = `
     <div class="queue-stat depth"><div class="val">${queue.queued}</div><div class="lbl">Queued</div></div>
     <div class="queue-stat running"><div class="val">${queue.running}</div><div class="lbl">Running</div></div>
     <div class="queue-stat done"><div class="val">${queue.done_today}</div><div class="lbl">Done today</div></div>
@@ -903,34 +1032,37 @@ async function loadJobs() {
     <button onclick="toggleGlobalPause()" style="margin-left:auto;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-weight:600;font-size:.78rem;background:${isPaused?'var(--green)':'var(--orange)'};color:#0f172a">${isPaused?'&#9654; Resume':'&#9208; Pause All'}</button>
   `;
 
-  // Column headers
-  const TID = 'jobs';
-  const jobCols = [
-    {key:'id',label:'#'},
-    {key:'priority',label:'Priority',filter:true,display:j=>PRIORITY_LABELS[j.priority]||String(j.priority)},
-    {key:'type',label:'Type',filter:true},
-    {key:'repo',label:'Repo',filter:true},
-    {key:'pr',label:'PR'},
-    {key:'signal',label:'Signal',filter:true},
-    {key:'status',label:'Status',filter:true},
-    {key:'wait',label:'Wait'},
-    {key:'duration',label:'Duration'},
-    {key:'session',label:'Session'},
-    {key:'created_at',label:'Created'},
-  ];
-  _colFilterCallbacks[TID] = () => _renderJobsTable(jobs, totalJobs);
-  // Collect unique filter values
-  for (const c of jobCols) {
-    if (!c.filter) continue;
-    const fKey = `${TID}.${c.key}`;
-    const vals = new Set();
-    jobs.forEach(j => {
-      const v = c.display ? c.display(j) : j[c.key];
-      if (v != null && v !== '') vals.add(String(v));
-    });
-    _colFilterValues[fKey] = [...vals].sort();
+    // Column headers
+    const TID = 'jobs';
+    const jobCols = [
+      {key:'id',label:'#'},
+      {key:'priority',label:'Priority',filter:true,display:j=>PRIORITY_LABELS[j.priority]||String(j.priority)},
+      {key:'type',label:'Type',filter:true},
+      {key:'repo',label:'Repo',filter:true},
+      {key:'pr',label:'PR'},
+      {key:'signal',label:'Signal',filter:true},
+      {key:'status',label:'Status',filter:true},
+      {key:'wait',label:'Wait'},
+      {key:'duration',label:'Duration'},
+      {key:'session',label:'Session'},
+      {key:'created_at',label:'Created'},
+    ];
+    _colFilterCallbacks[TID] = () => _renderJobsTable(_jobsAll, _jobsTotal);
+    // Collect unique filter values
+    for (const c of jobCols) {
+      if (!c.filter) continue;
+      const fKey = `${TID}.${c.key}`;
+      const vals = new Set();
+      _jobsAll.forEach(j => {
+        const v = c.display ? c.display(j) : j[c.key];
+        if (v != null && v !== '') vals.add(String(v));
+      });
+      _colFilterValues[fKey] = [...vals].sort();
+    }
+    _renderJobsTable(_jobsAll, _jobsTotal);
+  } finally {
+    _jobsLoading = false;
   }
-  _renderJobsTable(jobs, totalJobs);
 }
 
 function _renderJobsTable(jobs, totalJobs) {
@@ -972,7 +1104,7 @@ function _renderJobsTable(jobs, totalJobs) {
       <td><span class="priority-badge ${PRIORITY_COLORS[j.priority]||'p3'}">${PRIORITY_LABELS[j.priority]||j.priority}</span></td>
       <td><span class="type-badge ${j.type}">${j.type}</span></td>
       <td>${j.repo ? `<a href="https://github.com/${j.repo}" target="_blank">${j.repo}</a>` : '—'}</td>
-      <td>${j.pr ? `<a href="#pr/${j.repo}/${j.pr}">#${j.pr}</a>` : '—'}</td>
+      <td>${j.pr ? `<a href="#${j.repo}/prs/${j.pr}">#${j.pr}</a>` : '—'}</td>
       <td>${j.signal || '—'}</td>
       <td><span class="status-dot ${j.status}"></span> ${j.status}</td>
       <td style="${waitClass}">${formatDuration(waitTime)}</td>
@@ -982,29 +1114,537 @@ function _renderJobsTable(jobs, totalJobs) {
     </tr>`;
   }).join('') || '<tr><td colspan="11" style="text-align:center;color:var(--fg3);padding:2rem">No jobs</td></tr>';
 
-  // Pager
-  const totalPages = Math.ceil(totalJobs / JOB_PAGE_SIZE);
+  // Infinite scroll sentinel (replaces Prev/Next pager)
   const pager = document.getElementById('jobs-pager');
-  if (totalPages > 1) {
-    pager.innerHTML = `
-      <button onclick="setJobPage(0)" ${jobPage === 0 ? 'disabled' : ''}>&laquo;</button>
-      <button onclick="setJobPage(${jobPage - 1})" ${jobPage === 0 ? 'disabled' : ''}>&lsaquo; Prev</button>
-      <span class="page-info">Page ${jobPage + 1} of ${totalPages} (${totalJobs} total)</span>
-      <button onclick="setJobPage(${jobPage + 1})" ${jobPage >= totalPages - 1 ? 'disabled' : ''}>Next &rsaquo;</button>
-      <button onclick="setJobPage(${totalPages - 1})" ${jobPage >= totalPages - 1 ? 'disabled' : ''}>&raquo;</button>
-    `;
-  } else {
-    pager.innerHTML = totalJobs > 0 ? `<span class="page-info">${totalJobs} job${totalJobs !== 1 ? 's' : ''}</span>` : '';
+  if (pager) pager.innerHTML = _jobsTotal > 0 ? `<span class="page-info">${jobs.length} / ${_jobsTotal} jobs</span>` : '';
+  if (_jobsHasMore) {
+    // sentinel goes in the scrollable container (parent of the table)
+    const scrollEl = document.getElementById('jobs-table')?.closest('[style*="overflow-y"]') || document.getElementById('jobs-pager')?.parentElement;
+    if (scrollEl) {
+      _makeInfiniteScrollSentinel(scrollEl, scrollEl, () => {
+        jobPage++;
+        loadJobs(true);
+      });
+    }
   }
 }
 
 // --- Tab switching + URL routing ---
+
+// ═══════════════════════════════════════════════════════════
+// Mobile navigation — floating topbar + bottom tabs + project list
+// ═══════════════════════════════════════════════════════════
+
+// State for mobile navigation
+let _ghUser = '';  // current GitHub login (from /api/settings), used to sort Author first
+// Fetch once at boot
+(async () => { try { const s = await api('/settings'); _ghUser = s.gh_user || ''; } catch(_) {} })();
+
+let _mobileProjectTab = 'prs';  // current bottom-tab: 'prs' | 'issues' | 'chat'
+
+function isMobile() { return window.innerWidth <= 899; }
+
+function setMobileTitle(text, showBack) {
+  const titleEl = document.getElementById('mobile-topbar-title');
+  const backBtn = document.getElementById('mobile-back-btn');
+  if (titleEl) titleEl.textContent = text || 'ForgeBot';
+  if (backBtn) {
+    if (showBack) backBtn.classList.remove('hidden');
+    else backBtn.classList.add('hidden');
+  }
+}
+
+function toggleMobileMenu(e) {
+  e.stopPropagation();
+  document.getElementById('mobile-topbar-dropdown').classList.toggle('open');
+}
+
+// ── Mobile filter bar ────────────────────────────────────────
+// Each pill is a col-header-style button that opens a col-dropdown.
+// pills: [{ tableId, col, label, noSort }]
+function _setMobileFilterBar(pills) {
+  const bar = document.getElementById('mobile-filter-bar');
+  if (!bar) return;
+  if (!pills || !pills.length || !isMobile()) {
+    bar.innerHTML = '';
+    document.body.classList.remove('mobile-filterbar-active');
+    return;
+  }
+  document.body.classList.add('mobile-filterbar-active');
+  bar.innerHTML = pills.map(p => {
+    const fKey = `${p.tableId}.${p.col}`;
+    const activeVals = _colFilters[fKey];
+    const hasFilter = activeVals && activeVals.size > 0;
+    const isSorted = _colSort.key === fKey;
+    const sortArrow = isSorted ? (_colSort.dir === 'asc' ? '↑' : '↓') : '';
+    const iconCls = hasFilter ? 'col-icon active' : 'col-icon';
+    // When filtered: show the selected value(s) instead of the column name
+    let labelText = escHtml(p.label);
+    if (hasFilter) {
+      const vals = [...activeVals];
+      const joined = vals.map(v => escHtml(v)).join(', ');
+      // Truncate at ~20 chars to fit the pill
+      labelText = joined.length > 20 ? joined.slice(0, 18) + '…' : joined;
+    }
+    return `<div class="mfb-pill${hasFilter || isSorted ? ' active' : ''}" style="position:relative"
+      onclick="_openMFBDropdown(event,'${p.tableId}','${p.col}',${!!p.noSort})">
+      <span class="col-header">
+        ${labelText}<span class="${iconCls}">▼</span>${sortArrow ? `<span class="col-sort active">${sortArrow}</span>` : ''}
+      </span>
+    </div>`;
+  }).join('');
+}
+
+// Open a col-dropdown anchored on a mfb-pill — rendered as a body portal
+// to escape overflow:hidden on the filter bar.
+function _openMFBDropdown(e, tableId, col, noSort) {
+  e.stopPropagation();
+  const pill = e.currentTarget;
+
+  // Toggle: close if already open for this pill
+  const existing = document.getElementById('mfb-portal-dd');
+  if (existing) {
+    const wasThisPill = existing.dataset.pill === `${tableId}.${col}`;
+    existing.remove();
+    _openDropdown = null;
+    if (wasThisPill) return;
+  }
+  _closeDropdowns();
+
+  const fKey = `${tableId}.${col}`;
+  const activeVals = _colFilters[fKey] || new Set();
+  let allVals = _colFilterValues[fKey] || [];
+  // For Author columns: put the current user first
+  if (col === 'Author' && _ghUser) {
+    allVals = [_ghUser, ...allVals.filter(v => v !== _ghUser)];
+  }
+
+  const isSortAsc  = _colSort.key === fKey && _colSort.dir === 'asc';
+  const isSortDesc = _colSort.key === fKey && _colSort.dir === 'desc';
+  const sortRows = noSort ? '' : `
+    <div class="col-dd-sort ${isSortAsc?'active':''}"  onclick="_setColSort('${tableId}','${col}','asc')">↑ Sort ascending</div>
+    <div class="col-dd-sort ${isSortDesc?'active':''}" onclick="_setColSort('${tableId}','${col}','desc')">↓ Sort descending</div>
+    <div class="col-dd-divider"></div>`;
+
+  const dd = document.createElement('div');
+  dd.id = 'mfb-portal-dd';
+  dd.dataset.pill = fKey;
+  dd.className = 'col-dropdown open mfb-dropdown';
+  dd.onclick = e2 => e2.stopPropagation();
+  dd.innerHTML = sortRows +
+    (allVals.length > 8 ? `<input class="col-dd-search" placeholder="Search…" oninput="_filterDropdownItems(this)">` : '') +
+    (allVals.length
+      ? allVals.map(v => `<div class="col-dd-item ${activeVals.has(v)?'selected':''}" onclick="_toggleColFilter('${tableId}','${col}',this)" data-val="${escHtml(v)}">${activeVals.has(v)?'✓ ':''}${escHtml(v)}</div>`).join('')
+      : `<div class="col-dd-item" style="color:var(--fg3);cursor:default">No values</div>`);
+
+  // Position below the pill using viewport coords
+  document.body.appendChild(dd);
+  const rect = pill.getBoundingClientRect();
+  dd.style.position = 'fixed';
+  dd.style.top  = (rect.bottom + 4) + 'px';
+  dd.style.left = rect.left + 'px';
+  // Clamp to viewport right edge
+  const ddW = Math.max(180, rect.width);
+  dd.style.minWidth = ddW + 'px';
+  const overflowRight = rect.left + ddW - window.innerWidth + 8;
+  if (overflowRight > 0) dd.style.left = (rect.left - overflowRight) + 'px';
+
+  _openDropdown = dd;
+  const search = dd.querySelector('.col-dd-search');
+  if (search) search.focus();
+}
+
+// Build filter pills for the PRs list view
+function _buildPRFilterPills() {
+  if (!isMobile() || activeProject === '__all__') return null;
+  const tid = 'pr-table';
+  return [
+    { tableId: tid, col: 'State',   label: 'State' },
+    { tableId: tid, col: 'CI',      label: 'CI' },
+    { tableId: tid, col: 'Author',  label: 'Author' },
+    { tableId: tid, col: 'Labels',  label: 'Labels' },
+    { tableId: tid, col: 'Reviews', label: 'Reviews' },
+  ];
+}
+
+// Build filter pills for the Issues list view
+function _buildIssueFilterPills() {
+  if (!isMobile()) return null;
+  const tid = _ISSUE_TABLE_ID;
+  return [
+    { tableId: tid, col: 'State',  label: 'State' },
+    { tableId: tid, col: 'Labels', label: 'Labels' },
+    { tableId: tid, col: 'Author', label: 'Author' },
+  ];
+}
+
+function _syncMobileFilterBar() {
+  if (!isMobile()) return;
+  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
+  if (pane === 'projects' && activeProject !== '__all__' && !_prViewActive && _mobileLevel === 2) {
+    _setMobileFilterBar(_buildPRFilterPills());
+  } else if (pane === 'issues' && !_issueDetailNumber) {
+    _setMobileFilterBar(_buildIssueFilterPills());
+  } else {
+    _setMobileFilterBar(null);
+  }
+}
+
+function mobileNavTo(pane) {
+  document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
+  if (pane === 'projects') {
+    // Go to the top-level project list (reset to __all__)
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl);
+    _slideTo(0);
+    activeProject = '__all__';
+    renderProjectTabs();
+    renderMobileProjectList();
+    setMobileTitle('Projects', false);
+    return;
+  }
+  if (pane === 'prs') {
+    // Go to PR list: if a project is selected → L2, else → L0 to pick one
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl);
+    if (activeProject !== '__all__') {
+      _slideTo(2);
+      renderProjectPRs();
+      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+      _syncMobileFilterBar();
+    } else {
+      _slideTo(0);
+      setMobileTitle('Projects', false);
+    }
+    return;
+  }
+  if (pane === 'issues') {
+    const tabEl = document.querySelector('[data-pane="issues"]');
+    if (tabEl) switchMainTab(tabEl);
+    return;
+  }
+  if (pane === 'chat') {
+    const tabEl = document.querySelector('[data-pane="chat"]');
+    if (tabEl) switchMainTab(tabEl);
+    return;
+  }
+  const tabEl = document.querySelector(`[data-pane="${pane}"]`);
+  if (tabEl) switchMainTab(tabEl);
+}
+
+function mobileGoBack() {
+  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
+  if (!isMobile()) return;
+
+  if (pane === 'projects') {
+    // Level 3 → 2: PR detail → PR list
+    if (_prViewActive) {
+      closePRView();      // closes detail, stays on L2 (PR list)
+      _slideTo(2);
+      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+      return;
+    }
+    // Level 2 → 1: PR list → hub
+    if (_mobileLevel === 2) {
+      _slideTo(1);
+      renderMobileProjectHub(activeProject);
+      setMobileTitle(activeProject.split('/').pop(), true);
+      return;
+    }
+    // Level 1 → 0: hub → project list
+    if (_mobileLevel === 1) {
+      _selectProjectMobile('__all__');
+      return;
+    }
+    // Already at L0, nothing to do
+    return;
+  }
+
+  // Other panes: issue detail → issue list
+  if (_issueDetailNumber) { closeIssueDetail(); return; }
+
+  // Chat detail → chat list
+  if (document.getElementById('pane-chat')?.classList.contains('chat-view-open')) {
+    chatGoBack(); return;
+  }
+
+  // Any non-projects pane → animate slide back in from the left, then switch to hub
+  if (activeProject !== '__all__') {
+    _mobileSlideInFromLeft('projects', () => {
+      _slideTo(1, false);
+      setMobileTitle(activeProject.split('/').pop(), true);
+      _syncMobileState();
+    });
+  } else {
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl);
+  }
+}
+
+// Animate target pane sliding in from the left, then run callback
+function _mobileSlideInFromLeft(targetPane, afterSwitch) {
+  const targetEl = document.getElementById('pane-' + targetPane);
+  if (!targetEl) {
+    const tabEl = document.querySelector(`[data-pane="${targetPane}"]`);
+    if (tabEl) switchMainTab(tabEl, true);
+    if (afterSwitch) afterSwitch();
+    return;
+  }
+  // Position the target pane off-screen to the left instantly, make it visible
+  targetEl.style.transition = 'none';
+  targetEl.style.transform = 'translateX(-100%)';
+  targetEl.style.display = 'flex';
+  const tabEl = document.querySelector(`[data-pane="${targetPane}"]`);
+  if (tabEl) switchMainTab(tabEl, true);
+  // Force reflow, then animate to position
+  void targetEl.offsetWidth;
+  targetEl.style.transition = 'transform .22s cubic-bezier(.2,0,.4,1)';
+  targetEl.style.transform = '';
+  setTimeout(() => {
+    targetEl.style.transition = '';
+    if (afterSwitch) afterSwitch();
+  }, 220);
+}
+
+// Mobile bottom tab: switch between PRs / Issues / Chat within the current project
+function mobileBottomTab(tab) {
+  _mobileProjectTab = tab;
+  document.querySelectorAll('.mobile-bottom-tab').forEach(b => {
+    b.classList.toggle('active', b.dataset.mbt === tab);
+  });
+  if (tab === 'prs') {
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
+      switchMainTab(tabEl, true);
+    }
+    renderProjectPRs();
+    _syncMobileState();
+  } else if (tab === 'issues') {
+    const tabEl = document.querySelector('[data-pane="issues"]');
+    if (tabEl) {
+      if (document.querySelector('.main-tab.active')?.dataset?.pane !== 'issues') {
+        switchMainTab(tabEl, true);
+      }
+      // Auto-select the same project in issues pane
+      if (activeProject !== '__all__' && _issuesRepo !== activeProject) {
+        _issuesRepo = activeProject;
+        renderIssueRepoTabs();
+        loadIssues();
+      } else if (!_issuesRepo) {
+        initIssuesPane();
+      }
+    }
+    _syncMobileState();
+  } else if (tab === 'chat') {
+    const tabEl = document.querySelector('[data-pane="chat"]');
+    if (tabEl) switchMainTab(tabEl, true);
+    _syncMobileState();
+  }
+  updateHash();
+}
+
+// Called when selecting a project on mobile (from project-list cards)
+function _selectProjectMobile(name) {
+  _prViewActive = false;
+  activeProject = name;
+  renderProjectTabs();
+  if (name !== '__all__') {
+    // Render hub and slide to L1
+    renderMobileProjectHub(name);
+    _slideTo(1);
+    setMobileTitle(name.split('/').pop(), true);
+  } else {
+    // Back to project list (L0)
+    _slideTo(0);
+    renderMobileProjectList();
+    setMobileTitle('Projects', false);
+  }
+  _syncMobileState();
+  updateHash();
+}
+
+// Render L1: project hub overview tiles
+function renderMobileProjectHub(repo) {
+  const el = document.getElementById('mobile-project-hub');
+  if (!el) return;
+  const short = repo.split('/').pop();
+
+  // Gather counts from already-loaded data
+  const proj = projectsData.find(p => p.repos.includes(repo));
+  const prs = proj ? proj.prs.filter(pr => pr.repo === repo) : [];
+  const prOpen = prs.length;
+  const issueCount = (_issuesData && _issuesData[repo]) ? _issuesData[repo].length : '…';
+  const sessionCount = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo)).length;
+  const jobCount = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo)).length;
+
+  function tile(icon, label, count, hasBadge, action) {
+    const badge = hasBadge && count > 0
+      ? `<span class="mph-tile-badge">${count}</span>`
+      : `<span class="mph-tile-count">${count}</span>`;
+    return `<div class="mph-tile" onclick="${action}">
+      <div class="mph-tile-icon">${icon}</div>
+      <span class="mph-tile-label">${label}</span>
+      ${badge}
+      <span class="mph-tile-arrow">›</span>
+    </div>`;
+  }
+
+  el.innerHTML = `
+    <div class="mph-repo-header">${escHtml(short)}</div>
+    <div class="mph-group">
+      ${tile('📋', 'Pull Requests', prOpen, true, `_mobileHubNav('prs')`)}
+      ${tile('🐛', 'Issues', issueCount, true, `_mobileHubNav('issues')`)}
+      ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat')`)}
+      ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs')`)}
+    </div>`;
+}
+
+// Navigate from hub tile to a sub-view (slide L1 → L2)
+function _mobileHubNav(section) {
+  document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
+  if (section === 'prs') {
+    _slideTo(2);
+    renderProjectPRs();
+    setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+    _syncMobileFilterBar();
+    updateHash();
+  } else if (section === 'issues') {
+    // Sync _issuesRepo to the current project before switching panes so that
+    // initIssuesPane (already-inited path) renders the right repo immediately.
+    if (activeProject && activeProject !== '__all__') {
+      _issuesRepo = activeProject;
+    }
+    _mobileSlideOutThenSwitch('issues', `${activeProject}/issues`);
+  } else if (section === 'chat') {
+    _mobileSlideOutThenSwitch('chat', `${activeProject}/sessions`);
+  } else if (section === 'jobs') {
+    _mobileSlideOutThenSwitch('jobs', `${activeProject}/jobs`);
+  }
+}
+
+// Animate the current pane sliding out to the left, then switch to target pane
+function _mobileSlideOutThenSwitch(targetPane, hashPath) {
+  const paneEl = document.getElementById('pane-projects');
+  if (!paneEl) {
+    const tabEl = document.querySelector(`[data-pane="${targetPane}"]`);
+    if (tabEl) switchMainTab(tabEl);
+    return;
+  }
+  // Slide out leftward
+  paneEl.style.transition = 'transform .22s cubic-bezier(.4,0,.6,1)';
+  paneEl.style.transform = 'translateX(-100%)';
+  setTimeout(() => {
+    paneEl.style.transition = '';
+    paneEl.style.transform = '';
+    const tabEl = document.querySelector(`[data-pane="${targetPane}"]`);
+    if (tabEl) switchMainTab(tabEl, true);
+    if (hashPath) { _lastHash = hashPath; history.pushState(null, '', '#' + hashPath); }
+  }, 220);
+}
+
+// Render the mobile project-list screen
+function renderMobileProjectList() {
+  const el = document.getElementById('mobile-project-list');
+  if (!el) return;
+  if (!projectsData || projectsData.length === 0) {
+    el.innerHTML = '<div class="chat-empty" style="margin-top:2rem">Loading projects…</div>';
+    return;
+  }
+
+  // Build per-project groups (iOS grouped list style)
+  const groups = projectsData.map(p => {
+    const repos = p.repos.map(repo => {
+      const prs = p.prs.filter(pr => pr.repo === repo);
+      const isWatched = watchedRepos.has(repo);
+      const loading = !p.prs.length && p.loading > 0;
+      return { repo, short: repo.split('/').pop(), count: prs.length, isWatched, loading };
+    });
+    return { name: p.name, repos };
+  }).filter(g => g.repos.length > 0);
+
+  // Repo icon: pick based on repo name
+  function repoIcon(short) {
+    if (short.includes('camel'))  return '🐪';
+    if (short.includes('maven'))  return '🪶';
+    if (short.includes('jline'))  return '📟';
+    if (short.includes('scalpel'))return '⚔️';
+    if (short.includes('domtrip'))return '🗺️';
+    if (short.includes('pilot'))  return '🧭';
+    return '📁';
+  }
+
+  el.innerHTML = groups.map(g => {
+    const cards = g.repos.map(r => {
+      const badge = r.count > 0 ? `<span class="mpc-badge">${r.count}</span>` : '';
+      const watch = r.isWatched ? '<span class="mpc-watch">👁</span>' : '';
+      const load  = r.loading   ? '<span style="color:var(--yellow);font-size:.75rem">…</span>' : '';
+      const issueStr = (_issuesData && _issuesData[r.repo]) ? `${_issuesData[r.repo].length} issue${_issuesData[r.repo].length !== 1 ? 's' : ''}` : '';
+      const meta  = [watch, load, issueStr ? `<span>${issueStr}</span>` : ''].filter(Boolean).join('');
+      return `<div class="mobile-project-card" onclick="_selectProjectMobile('${r.repo}')">
+        <div class="mpc-icon">${repoIcon(r.short)}</div>
+        <div class="mpc-body">
+          <div class="mpc-name">${escHtml(r.short)}</div>
+          <div class="mpc-meta">${meta}</div>
+        </div>
+        ${badge}
+        <span class="mpc-arrow">›</span>
+      </div>`;
+    }).join('');
+    return `<div class="mobile-project-list-header">${escHtml(g.name)}</div>
+      <div class="mobile-project-group">${cards}</div>`;
+  }).join('');
+}
+
+// Sync the mobile UI state: topbar title, back button, bottom tabs
+function _syncMobileState() {
+  if (!isMobile()) return;
+  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
+  const body = document.body;
+  const projectSelected = activeProject !== '__all__';
+
+  // Bottom tabs: shown only at L2+ when on the projects pane (PR list)
+  const showBottomTabs = pane === 'projects' && projectSelected && _mobileLevel >= 2;
+  if (showBottomTabs) body.classList.add('mobile-bottom-tabs-active');
+  else body.classList.remove('mobile-bottom-tabs-active');
+
+  if (pane === 'projects') {
+    if (_prViewActive) {
+      // Title set by showPRView — just ensure back is shown
+    } else if (_mobileLevel === 2) {
+      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+    } else if (_mobileLevel === 1) {
+      setMobileTitle(activeProject.split('/').pop(), true);
+    } else {
+      setMobileTitle('Projects', false);
+    }
+  } else if (pane === 'issues') {
+    if (projectSelected) {
+      setMobileTitle(`${activeProject.split('/').pop()} · Issues`, true);
+    } else {
+      setMobileTitle('Issues', true);
+    }
+  } else if (pane === 'chat') {
+    if (!document.getElementById('pane-chat')?.classList.contains('chat-view-open')) {
+      setMobileTitle('Chat', true);
+    }
+  } else {
+    const paneNames = { jobs: 'Jobs', gateway: 'Gateway', crons: 'Crons', triage: 'Triage', costs: 'Costs', worktrees: 'Worktrees', settings: 'Settings' };
+    setMobileTitle(paneNames[pane] || 'ForgeBot', true);
+  }
+
+  // Sync the context-sensitive filter bar
+  _syncMobileFilterBar();
+}
+
+// Legacy – kept for inline callers that still reference toggleMobileNav
 function toggleMobileNav(e) {
   e.stopPropagation();
-  document.getElementById('main-tab-mobile-dropdown').classList.toggle('open');
+  // No-op — the old dropdown is replaced by the topbar ⋯ menu
 }
+
+// Close mobile topbar dropdown on outside click
 document.addEventListener('click', () => {
-  document.getElementById('main-tab-mobile-dropdown')?.classList.remove('open');
+  document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
 });
 
 function _dismissTooltips() {
@@ -1027,7 +1667,7 @@ function switchMainTab(el, skipHash) {
   el.classList.add('active');
   const pane = el.dataset.pane;
   document.getElementById('pane-' + pane).classList.add('active');
-  // Update mobile nav label + active item
+  // Update mobile nav label + active item (legacy compatibility)
   const label = document.getElementById('main-tab-mobile-label');
   if (label) label.textContent = el.textContent.trim();
   document.querySelectorAll('.main-tab-mobile-item').forEach(i => {
@@ -1043,92 +1683,181 @@ function switchMainTab(el, skipHash) {
   if (pane === 'triage') loadTriageState();
   if (pane === 'worktrees') loadWorktrees();
   if (pane === 'settings') loadSettings();
+  // Sync mobile UI (topbar title, bottom-tabs, project-list mode)
+  _syncMobileState();
   if (!skipHash) updateHash();
 }
 
 let _lastHash = '';
 function updateHash() {
   const tab = document.querySelector('.main-tab.active')?.dataset?.pane || 'projects';
-  let hash = tab;
-  if (tab === 'projects' && activeProject) hash = `projects/${activeProject}`;
-  if (tab === 'chat' && currentSession) hash = `chat/${currentSession.id}`;
-  if (tab === 'issues') {
-    if (_issuesRepo) hash = `issues/${_issuesRepo}`;
-    if (_issueDetailNumber) hash = `issues/${_issueDetailRepo || _issuesRepo}/${_issueDetailNumber}`;
+  let hash;
+
+  if (tab === 'projects') {
+    if (!activeProject || activeProject === '__all__') {
+      hash = '';  // bare # = projects root
+    } else if (_prViewActive) {
+      return; // showPRView manages its own hash
+    } else if (!isMobile() || _mobileLevel === 2) {
+      hash = `${activeProject}/prs`;
+    } else if (isMobile() && _mobileLevel === 1) {
+      hash = activeProject;
+    } else {
+      hash = '';
+    }
+  } else if (tab === 'chat') {
+    if (currentSession) {
+      hash = `chat/${currentSession.id}`;
+    } else if (activeProject && activeProject !== '__all__') {
+      hash = `${activeProject}/sessions`;
+    } else {
+      hash = 'chat';
+    }
+  } else if (tab === 'jobs') {
+    hash = activeProject && activeProject !== '__all__' ? `${activeProject}/jobs` : 'jobs';
+  } else if (tab === 'issues') {
+    if (_issueDetailNumber) {
+      hash = `${_issueDetailRepo || _issuesRepo}/${_issueDetailNumber}`;
+    } else if (_issuesRepo) {
+      hash = `${_issuesRepo}/issues`;
+    } else {
+      hash = 'issues';
+    }
+  } else {
+    hash = tab;
   }
+
   if (hash === _lastHash) return;
   _lastHash = hash;
-  history.pushState(null, '', '#' + hash);
+  history.pushState(null, '', hash ? '#' + hash : location.pathname);
+}
+
+// Detect if a string looks like owner/repo (two segments, both non-numeric, no leading keywords)
+const _TOP_LEVEL_KEYS = new Set(['chat','issues','jobs','gateway','crons','triage','costs','worktrees','settings']);
+function _isRepoPath(parts) {
+  return parts.length >= 2
+    && !_TOP_LEVEL_KEYS.has(parts[0])
+    && !/^\d+$/.test(parts[0])
+    && !/^\d+$/.test(parts[1]);
 }
 
 function restoreFromHash() {
   const rawHash = location.hash;
-  // Ignore empty/bare # — a href="javascript:void(0)" click can still land here
-  // via Safari's hash-change quirk; treat it as a no-op.
-  if (!rawHash || rawHash === '#') return;
+  if (!rawHash || rawHash === '#') {
+    _navigateToProjectList();
+    return;
+  }
   const hash = rawHash.slice(1);
-  // If the hash didn't actually change (e.g. pushState already set it), skip.
   if (hash === _lastHash) return;
   _lastHash = hash;
   const parts = hash.split('/');
-  const tab = parts[0] || 'projects';
 
-  if (tab === 'pr' && parts.length >= 4) {
-    const repo = `${parts[1]}/${parts[2]}`;
-    const number = parseInt(parts[3], 10);
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl) switchMainTab(tabEl, true);
-    _prViewActive = true;
-    showPRView(repo, number);
+  // #owner/repo[/section[/N]]
+  if (_isRepoPath(parts)) {
+    const repo = `${parts[0]}/${parts[1]}`;
+    const section = parts[2]; // 'prs' | 'issues' | 'sessions' | 'jobs' | undefined
+    const id = parts[3] ? parseInt(parts[3], 10) : 0;
+
+    activeProject = repo;
+    _prViewActive = false;
+
+    if (section === 'prs' && id) {
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      if (isMobile()) { _slideTo(2, false); }
+      showPRView(repo, id);
+    } else if (section === 'prs') {
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      renderProjectPRs();
+      if (isMobile()) {
+        renderMobileProjectHub(repo);
+        _slideTo(2, false);
+        setMobileTitle(repo.split('/').pop() + ' · PRs', true);
+      }
+      _syncMobileState();
+    } else if (section === 'issues') {
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      if (isMobile()) { renderMobileProjectHub(repo); _slideTo(1, false); }
+      const tabEl = document.querySelector('[data-pane="issues"]');
+      if (tabEl) switchMainTab(tabEl, true);
+      const tryRestore = async () => {
+        if (_issuesPaneReady) await _issuesPaneReady;
+        if (_issuesRepos.some(r => r.repo === repo)) {
+          if (_issuesRepo !== repo) { _issuesRepo = repo; renderIssueRepoTabs(); await loadIssues(); }
+          if (id) openIssueDetail(repo, id, `#${id}`);
+          else if (_issueDetailNumber) closeIssueDetail();
+        }
+      };
+      tryRestore();
+    } else if (section === 'sessions') {
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      if (isMobile()) {
+        renderMobileProjectHub(repo);
+        _slideTo(1, false);
+        setMobileTitle(repo.split('/').pop(), true);
+      }
+      const tabEl = document.querySelector('[data-pane="chat"]');
+      if (tabEl) switchMainTab(tabEl, true);
+    } else if (section === 'jobs') {
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      if (isMobile()) {
+        renderMobileProjectHub(repo);
+        _slideTo(1, false);
+        setMobileTitle(repo.split('/').pop(), true);
+      }
+      const tabEl = document.querySelector('[data-pane="jobs"]');
+      if (tabEl) switchMainTab(tabEl, true);
+    } else {
+      // #owner/repo — project hub (L1)
+      _ensureProjectsPane(true);
+      renderProjectTabs();
+      renderProjectPRs();
+      if (isMobile()) {
+        renderMobileProjectHub(repo);
+        _slideTo(1, false);
+        setMobileTitle(repo.split('/').pop(), true);
+      }
+      _syncMobileState();
+    }
     return;
   }
 
-  if (tab === 'projects') {
-    // activeProject can be a repo like "apache/maven" (parts[1]/parts[2])
-    if (parts[1] && parts[2]) activeProject = `${parts[1]}/${parts[2]}`;
-    else if (parts[1]) activeProject = parts[1];
-    else activeProject = '__all__';
-    _prViewActive = false;
-    const tabEl = document.querySelector('[data-pane="projects"]');
+  // Top-level panes: #chat[/SESSION_ID], #issues, #jobs, #gateway, …
+  if (parts[0] === 'chat') {
+    const tabEl = document.querySelector('[data-pane="chat"]');
     if (tabEl) switchMainTab(tabEl, true);
-    renderProjectTabs();
-    renderProjectPRs();
-  } else if (tab === 'issues') {
-    // issues/owner/repo  or  issues/owner/repo/number
-    const tabEl = document.querySelector('[data-pane="issues"]');
-    if (tabEl) switchMainTab(tabEl, true);
-    if (parts[1] && parts[2]) {
-      const targetRepo = `${parts[1]}/${parts[2]}`;
-      const targetNumber = parts[3] ? parseInt(parts[3], 10) : 0;
-      // initIssuesPane runs on switchMainTab; wait for repos to load then select
-      const tryRestoreIssues = async () => {
-        // Wait for initIssuesPane to fully complete (including the /projects fetch)
-        if (_issuesPaneReady) await _issuesPaneReady;
-        if (_issuesRepos.some(r => r.repo === targetRepo)) {
-          if (_issuesRepo !== targetRepo) {
-            _issuesRepo = targetRepo;
-            renderIssueRepoTabs();
-            await loadIssues();
-          }
-          if (targetNumber) {
-            openIssueDetail(targetRepo, targetNumber, `#${targetNumber}`);
-          } else if (_issueDetailNumber) {
-            // Hash has no issue number but panel is open — close it (browser back)
-            closeIssueDetail();
-          }
-        }
-      };
-      tryRestoreIssues();
-    } else if (_issueDetailNumber) {
-      // Hash is just 'issues' with no repo/number — close any open detail panel
-      closeIssueDetail();
-    }
-  } else {
-    const tabEl = document.querySelector(`[data-pane="${tab}"]`);
-    if (tabEl) switchMainTab(tabEl, true);
+    if (parts[1]) selectSession(parts[1]);
+    return;
   }
-  if (tab === 'chat' && parts[1]) {
-    selectSession(parts[1]);
+  const tabEl = document.querySelector(`[data-pane="${parts[0]}"]`);
+  if (tabEl) switchMainTab(tabEl, true);
+}
+
+function _navigateToProjectList() {
+  const tabEl = document.querySelector('[data-pane="projects"]');
+  if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
+    switchMainTab(tabEl, true);
+  }
+  activeProject = '__all__';
+  _prViewActive = false;
+  renderProjectTabs();
+  renderProjectPRs();
+  if (isMobile()) {
+    renderMobileProjectList();
+    _slideTo(0, false);
+    setMobileTitle('Projects', false);
+  }
+  _syncMobileState();
+}
+
+function _ensureProjectsPane(skipHash) {
+  const tabEl = document.querySelector('[data-pane="projects"]');
+  if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
+    switchMainTab(tabEl, skipHash);
   }
 }
 
@@ -1277,7 +2006,7 @@ function renderGFM(text, repo) {
       const mGH = href.match(/https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/(?:pull|issues)\/(\d+)/);
       if (mGH) { token.href = `#ref/${mGH[1]}/${mGH[2]}`; }
       const html = origLink(token);
-      // External links open in new tab; internal #ref/, #pr/ links stay in-page
+      // External links open in new tab; internal #ref/ and repo hash links stay in-page
       // Use the final href (token.href) after any rewrite, not the original
       const finalHref = token.href || href;
       if (!finalHref.startsWith('#')) return html.replace('<a ', '<a target="_blank" ');
@@ -1314,7 +2043,7 @@ function _showPRTooltip(pr, anchorRect) {
   const bodyHtml = bodyClean ? renderGFM(bodyClean, pr.repo) : '';
 
   _prTooltipEl.innerHTML = `
-    <div class="pr-tt-title"><a href="#pr/${pr.repo}/${pr.number}" style="color:var(--fg);text-decoration:none" onmousedown="_prTooltipEl.style.display='none'">${escHtml(pr.title)}</a></div>
+    <div class="pr-tt-title"><a href="#${pr.repo}/prs/${pr.number}" style="color:var(--fg);text-decoration:none" onmousedown="_prTooltipEl.style.display='none'">${escHtml(pr.title)}</a></div>
     <div class="pr-tt-meta">
       <span>${escHtml(pr.author)}</span>
       <span>+${pr.additions} -${pr.deletions}</span>
@@ -1350,7 +2079,7 @@ _prTooltipEl.addEventListener('mouseleave', _hideTooltipSoon);
 
 document.addEventListener('mouseover', (e) => {
   if (_prTooltipEl.contains(e.target)) { clearTimeout(_prTooltipHideTimer); return; }
-  const link = e.target.closest('a[href^="#pr/"]');
+  const link = e.target.closest('a[href*="/prs/"]');
   if (!link) {
     if (_prTooltipLink && !_prTooltipLink.contains(e.target)) {
       clearTimeout(_prTooltipTimer);
@@ -1564,7 +2293,7 @@ let activeProject = '__all__';
 let expandedPR = null;
 let _prViewActive = false;  // true while a PR detail is shown in proj-content
 function currentPRView() {
-  const m = location.hash.match(/^#pr\/([^/]+\/[^/]+)\/(\d+)/);
+  const m = location.hash.match(/^#([^/]+\/[^/]+)\/prs\/(\d+)/);
   return m ? { repo: m[1], number: parseInt(m[2], 10) } : null;
 }
 
@@ -1572,6 +2301,14 @@ async function loadProjects() {
   projectsData = await api('/projects');
   renderProjectTabs();
   renderProjectPRs();
+  // On mobile: init the slide rail and render the project list
+  if (isMobile()) {
+    if (_mobileLevel === 0) {
+      renderMobileProjectList();
+      _slideTo(0, false);
+    }
+    _syncMobileState();
+  }
 }
 
 function renderProjectTabs() {
@@ -1625,8 +2362,11 @@ function selectProject(name) {
   _dismissTooltips();
   _prViewActive = false;
   activeProject = name;
+  _prsShown = 50;  // reset paging when project changes
   renderProjectTabs();
   renderProjectPRs();
+  // Sync mobile state (project-list → PR list transition)
+  _syncMobileState();
 }
 
 function getAllPRs() {
@@ -1698,7 +2438,8 @@ function getFilteredPRs() {
 }
 
 let prViewMode = 'table';
-_colFilterCallbacks['pr-table'] = () => renderProjectPRs();
+let _prsShown = 50;  // client-side paging for PR list
+_colFilterCallbacks['pr-table'] = () => { _prsShown = 50; renderProjectPRs(); };
 
 function togglePFSearch() {
   const bar = document.querySelector('.proj-filters');
@@ -1721,9 +2462,17 @@ function setPRView(mode) {
   renderProjectPRs();
 }
 
+// On mobile, PR content lives in #mobile-proj-content (inside the slide rail).
+// On desktop, it lives in #proj-content (normal flow).
+function _projContentEl() {
+  return isMobile()
+    ? document.getElementById('mobile-proj-content')
+    : document.getElementById('proj-content');
+}
+
 function renderProjectPRs() {
   if (_prViewActive) return;
-  const el = document.getElementById('proj-content');
+  const el = _projContentEl();
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'
     ? projectsData.reduce((s, p) => s + (p.loading||0), 0)
@@ -1742,12 +2491,23 @@ function renderProjectPRs() {
     el.innerHTML = '<div class="chat-empty">No PRs match filters</div>';
     return;
   }
+  // Client-side paging
+  const page = prs.slice(0, _prsShown);
+  const hasMore = prs.length > _prsShown;
   const useTable = prViewMode === 'table' && window.innerWidth >= 900;
   if (useTable) {
-    el.innerHTML = renderPRTable(prs);
+    el.innerHTML = renderPRTable(page);
   } else {
-    el.innerHTML = prs.map(pr => renderPRCard(pr)).join('');
+    el.innerHTML = page.map(pr => renderPRCard(pr)).join('');
   }
+  if (hasMore) {
+    _makeInfiniteScrollSentinel(el, el, () => {
+      _prsShown += 50;
+      renderProjectPRs();
+    });
+  }
+  // Update mobile filter bar pills (active states may have changed)
+  if (isMobile()) _syncMobileFilterBar();
 }
 
 function renderPRTable(prs) {
@@ -1780,9 +2540,9 @@ function renderPRTable(prs) {
     const babysitDot = pr._babysitting ? '<span style="color:var(--yellow)" title="Babysitting">●</span> ' : '';
 
     return `<tr style="cursor:pointer" onclick="showPRView('${pr.repo}',${pr.number})">
-      <td>${babysitDot}<a href="#pr/${pr.repo}/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="font-weight:700;color:var(--accent)">#${pr.number}</a></td>
+      <td>${babysitDot}<a href="#${pr.repo}/prs/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="font-weight:700;color:var(--accent)">#${pr.number}</a></td>
       <td><span style="font-size:.7rem;color:var(--fg3)">${escHtml(repoShort)}</span></td>
-      <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="#pr/${pr.repo}/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="color:var(--fg);text-decoration:none">${escHtml(pr.title)}</a></td>
+      <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="#${pr.repo}/prs/${pr.number}" onclick="event.stopPropagation();showPRView('${pr.repo}',${pr.number});return false" style="color:var(--fg);text-decoration:none">${escHtml(pr.title)}</a></td>
       <td style="text-align:center">${ciDot}</td>
       <td>${escHtml(pr.author)}</td>
       <td style="text-align:center">${threadsBadge}</td>
@@ -1890,7 +2650,7 @@ function renderPRCard(pr) {
 
   return `<div class="pr-card"${pr._babysitting?' style="border-left:3px solid var(--yellow)"':''}>
     <div class="pr-header">
-      <a class="pr-num" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">#${pr.number}</a>
+      <a class="pr-num" href="#${pr.repo}/prs/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">#${pr.number}</a>
       ${activeProject === '__all__' ? `<span class="hover-popup">
         <span class="pr-repo-badge">${escHtml(repoShort)}</span>
         <span class="popup-card">${escHtml(pr.repo)}</span>
@@ -1902,7 +2662,7 @@ function renderPRCard(pr) {
       <span class="card-author">${escHtml(pr.author)}</span>
       <span class="card-age">${updatedAgo}</span>
     </div>
-    <a class="pr-title-line" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">${escHtml(pr.title)}</a>
+    <a class="pr-title-line" href="#${pr.repo}/prs/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">${escHtml(pr.title)}</a>
     <div class="pr-meta">
       <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
       <span class="pr-stats"><span class="add">+${pr.additions}</span> <span class="del">-${pr.deletions}</span> ${pr.changed_files} files</span>
@@ -2068,10 +2828,13 @@ function togglePR(key) {
 async function showPRView(repo, number, refresh) {
   _dismissTooltips();
   _prViewActive = true;
-  const hash = `pr/${repo}/${number}`;
+  const hash = `${repo}/prs/${number}`;
   if (_lastHash !== hash) { _lastHash = hash; history.pushState(null, '', '#' + hash); }
-  const el = document.getElementById('proj-content');
+  if (isMobile()) _slideTo(2);
+  const el = _projContentEl();
   el.innerHTML = `<div class="chat-empty">${refresh ? 'Refreshing' : 'Loading'} PR...</div>`;
+  setMobileTitle(`#${number}`, true);
+  _syncMobileState();
   const pr = await api(`/pr/${repo}/${number}${refresh ? '?refresh=1' : ''}`);
   if (pr.error) {
     window.open(`https://github.com/${repo}/issues/${number}`, '_blank');
@@ -2079,14 +2842,20 @@ async function showPRView(repo, number, refresh) {
     return;
   }
   el.innerHTML = renderPRView(pr);
+  if (isMobile()) setMobileTitle(pr.title ? `#${pr.number} ${pr.title}` : `#${number}`, true);
 }
 
 function closePRView() {
   _prViewActive = false;
-  const hash = activeProject ? `projects/${activeProject}` : 'projects';
+  const hash = activeProject && activeProject !== '__all__' ? `${activeProject}/prs` : '';
   _lastHash = hash;
-  history.pushState(null, '', '#' + hash);
+  history.pushState(null, '', hash ? '#' + hash : location.pathname);
   renderProjectPRs();
+  if (isMobile()) {
+    _slideTo(2);
+    setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+  }
+  _syncMobileState();
 }
 
 function renderReviewThreads(threads, repo) {
@@ -2477,6 +3246,8 @@ let gwData = null;
 let gwHistoryData = [];
 let gwHistoryTotal = 0;
 let gwHistoryPage = 0;
+let _gwHistoryHasMore = false;
+let _gwHistoryLoading = false;
 const GW_HISTORY_PAGE_SIZE = 100;
 let gwTab = 'history';
 
@@ -2555,7 +3326,7 @@ function _renderListenersTable(watches) {
   document.getElementById('gw-body').innerHTML = filtered.map(w => {
     const isForgebot = w.route === 'forgebot';
     const prDisplay = w.pr === 0 ? '<span style="color:var(--fg3)">wildcard</span>' :
-      `<a href="#pr/${w.repo}/${w.pr}">#${w.pr}</a>`;
+      `<a href="#${w.repo}/prs/${w.pr}">#${w.pr}</a>`;
     const signals = (w.signals||['*']).map(s =>
       s === '*' ? '<span style="background:#374151;color:#fff;font-size:.65rem;padding:1px 5px;border-radius:9px">* all</span>' :
       `<span style="background:${SIG_COLORS[s]||'#374151'}33;color:${SIG_COLORS[s]||'#94a3b8'};font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px">${s}</span>`
@@ -2620,25 +3391,35 @@ async function toggleWatchPause(repo, pr, route, pause) {
   }
 }
 
-async function loadGwHistory() {
-  const offset = gwHistoryPage * GW_HISTORY_PAGE_SIZE;
-  const result = await api(`/history?limit=${GW_HISTORY_PAGE_SIZE}&offset=${offset}`);
-  gwHistoryData = Array.isArray(result) ? result : (result.items || []);
-  gwHistoryTotal = Array.isArray(result) ? gwHistoryData.length : (result.total || 0);
+async function loadGwHistory(append = false) {
+  if (_gwHistoryLoading) return;
+  if (!append) { gwHistoryData = []; gwHistoryPage = 0; }
+  _gwHistoryLoading = true;
+  try {
+    const offset = gwHistoryPage * GW_HISTORY_PAGE_SIZE;
+    const result = await api(`/history?limit=${GW_HISTORY_PAGE_SIZE}&offset=${offset}`);
+    const items = Array.isArray(result) ? result : (result.items || []);
+    const total = Array.isArray(result) ? items.length : (result.total || 0);
+    gwHistoryTotal = total;
+    _gwHistoryHasMore = (gwHistoryData.length + items.length) < total;
+    gwHistoryData = [...gwHistoryData, ...items];
 
-  const TID = 'gwh';
-  const cols = ['kind','repo','signal','route','result'];
-  for (const col of cols) {
-    const fKey = `${TID}.${col}`;
-    const vals = new Set();
-    gwHistoryData.forEach(e => { const v = e[col]; if (v) vals.add(String(v)); });
-    _colFilterValues[fKey] = [...vals].sort();
+    const TID = 'gwh';
+    const cols = ['kind','repo','signal','route','result'];
+    for (const col of cols) {
+      const fKey = `${TID}.${col}`;
+      const vals = new Set();
+      gwHistoryData.forEach(e => { const v = e[col]; if (v) vals.add(String(v)); });
+      _colFilterValues[fKey] = [...vals].sort();
+    }
+    _colFilterCallbacks[TID] = renderGwHistoryTable;
+    renderGwHistoryTable();
+  } finally {
+    _gwHistoryLoading = false;
   }
-  _colFilterCallbacks[TID] = renderGwHistoryTable;
-  renderGwHistoryTable();
 }
 
-function setGwHistoryPage(p) {
+function setGwHistoryPage(p) {  // kept for backward compat
   gwHistoryPage = p;
   loadGwHistory();
 }
@@ -2672,26 +3453,24 @@ function renderGwHistoryTable() {
     <td style="white-space:nowrap;font-size:.78rem">${new Date(e.ts*1000).toLocaleTimeString()}</td>
     <td><span style="background:${KIND_BG[e.kind]||'#374151'};color:#fff;font-size:.65rem;padding:1px 5px;border-radius:9px">${e.kind}</span></td>
     <td><strong>${escHtml(e.repo)}</strong></td>
-    <td>${e.pr === 0 ? 'wildcard' : `<a href="#pr/${e.repo}/${e.pr}">#${e.pr}</a>`}</td>
+    <td>${e.pr === 0 ? 'wildcard' : `<a href="#${e.repo}/prs/${e.pr}">#${e.pr}</a>`}</td>
     <td><span style="background:${SIG_COLORS[e.signal]||'#374151'}33;color:${SIG_COLORS[e.signal]||'#94a3b8'};font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px">${e.signal}</span></td>
     <td>${e.route ? '<code>'+escHtml(e.route)+'</code>' : '\u2014'}</td>
     <td>${e.result}</td>
     <td style="font-size:.78rem;color:var(--fg3)">${escHtml(e.detail||'')}${e.job_id ? ` <a href="javascript:void(0)" onclick="setJobFilter('');switchMainTab(document.querySelector('[data-pane=jobs]'));return false" title="Job #${e.job_id}">job&nbsp;#${e.job_id}</a>` : ''}</td>
   </tr>`).join('') : '<tr><td colspan="8" style="color:var(--fg3);text-align:center;padding:2rem">No events</td></tr>';
 
-  // Pager
-  const totalPages = Math.ceil(gwHistoryTotal / GW_HISTORY_PAGE_SIZE);
+  // Infinite scroll sentinel (replaces Prev/Next pager)
   const pager = document.getElementById('gw-history-pager');
-  if (totalPages > 1) {
-    pager.innerHTML = `
-      <button onclick="setGwHistoryPage(0)" ${gwHistoryPage === 0 ? 'disabled' : ''}>&laquo;</button>
-      <button onclick="setGwHistoryPage(${gwHistoryPage - 1})" ${gwHistoryPage === 0 ? 'disabled' : ''}>&lsaquo; Prev</button>
-      <span class="page-info">Page ${gwHistoryPage + 1} of ${totalPages} (${gwHistoryTotal} events)</span>
-      <button onclick="setGwHistoryPage(${gwHistoryPage + 1})" ${gwHistoryPage >= totalPages - 1 ? 'disabled' : ''}>Next &rsaquo;</button>
-      <button onclick="setGwHistoryPage(${totalPages - 1})" ${gwHistoryPage >= totalPages - 1 ? 'disabled' : ''}>&raquo;</button>
-    `;
-  } else {
-    pager.innerHTML = gwHistoryTotal > 0 ? `<span class="page-info">${gwHistoryTotal} event${gwHistoryTotal !== 1 ? 's' : ''}</span>` : '';
+  if (pager) pager.innerHTML = gwHistoryTotal > 0 ? `<span class="page-info">${gwHistoryData.length} / ${gwHistoryTotal} events</span>` : '';
+  if (_gwHistoryHasMore) {
+    const scrollEl = document.getElementById('gw-history')?.closest('[style*="overflow-y"]') || pager?.parentElement;
+    if (scrollEl) {
+      _makeInfiniteScrollSentinel(scrollEl, scrollEl, () => {
+        gwHistoryPage++;
+        loadGwHistory(true);
+      });
+    }
   }
 }
 
@@ -2718,7 +3497,7 @@ async function loadWorktrees() {
 
   document.getElementById('wt-body').innerHTML = managed.length ? managed.map(w => {
     const prLink = w.pr
-      ? `<a href="#pr/${w.repo}/${w.pr}" onclick="showPRView('${w.repo}',${w.pr});switchMainTab(document.querySelector('[data-pane=projects]'),true);return false">#${w.pr}</a>`
+      ? `<a href="#${w.repo}/prs/${w.pr}" onclick="showPRView('${w.repo}',${w.pr});switchMainTab(document.querySelector('[data-pane=projects]'),true);return false">#${w.pr}</a>`
       : '';
     const branchBadge = w.branch
       ? `<code style="font-size:.72rem;background:var(--bg2);padding:1px 5px;border-radius:3px">${escHtml(w.branch)}</code>`
@@ -3927,7 +4706,7 @@ async function loadTriageState() {
       if (!url) return '—';
       const pm = url.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
       const color = e.resolved_pr ? 'var(--green)' : 'var(--blue)';
-      if (pm) return `<a href="#pr/${pm[1]}/${pm[2]}" style="color:${color}">#${pm[2]}</a>`;
+      if (pm) return `<a href="#${pm[1]}/prs/${pm[2]}" style="color:${color}">#${pm[2]}</a>`;
       return `<a href="${escHtml(url)}" target="_blank" style="color:${color}">PR</a>`;
     })();
     const staleFlag = e.stale ? ` <span style="color:var(--red);font-size:.65rem" title="${escHtml(e.stale_reason||'')}">⚠ stale</span>` : '';
@@ -4249,6 +5028,7 @@ window.addEventListener('resize', () => {
     renderProjectTabs();
     renderProjectPRs();
     renderIssueRepoTabs();
+    _syncMobileState();
   }, 150);
 });
 
@@ -4258,9 +5038,13 @@ document.getElementById('chat-group-btn')?.classList.toggle('active', _chatGroup
 loadSessions();
 api('/models').then(m => { modelsData = m; });
 api('/actions').then(a => { actionsData = a || []; updateActionBadgeStyles(); });
-loadWatches().then(() => loadProjects()).then(() => restoreFromHash());
+loadWatches().then(() => loadProjects()).then(() => {
+  restoreFromHash();
+  // Initial mobile sync after data loaded
+  if (isMobile()) _syncMobileState();
+});
 initNotifications();
-setInterval(loadSessions, 10000);
+setInterval(() => loadSessions(false), 10000);
 async function updateHeaderStats() {
   const [settings, queue] = await Promise.all([api('/settings'), api('/queue')]);
   const el = document.getElementById('worker-status');
@@ -4283,6 +5067,7 @@ let _issuesRepos = [];          // all repos from projects
 let _issuesPaneInited = false;
 let _issuesJobBadges = {};      // issue_url -> {job_id, status}
 let _issueViewMode = 'table';   // 'cards' | 'table'
+let _issuesShown = 50;          // client-side paging: items rendered so far
 
 let _issuesPaneReady = null;   // Promise resolved when initIssuesPane finishes
 
@@ -4307,7 +5092,12 @@ async function initIssuesPane() {
     _resolve();
   } else {
     renderIssueRepoTabs();
-    renderIssues();
+    // If _issuesRepo was updated externally (e.g. from hub nav), reload data for it
+    if (_issuesRepo && !_issuesData[_issuesRepo]) {
+      await loadIssues();
+    } else {
+      renderIssues();
+    }
   }
 }
 
@@ -4345,6 +5135,7 @@ async function selectIssuesRepo(repo) {
 
 async function loadIssues(force = false) {
   if (!_issuesRepo) return;
+  _issuesShown = 50;  // reset client-side page on fresh load
   const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
   const el = document.getElementById('issues-content');
   if (el) el.innerHTML = '<div class="chat-empty">Loading issues…</div>';
@@ -4426,11 +5217,24 @@ function renderIssues() {
     return;
   }
 
+  // Client-side paging: render only _issuesShown items
+  const page = issues.slice(0, _issuesShown);
+  const hasMore = issues.length > _issuesShown;
+
   if (_issueViewMode === 'table' && window.innerWidth >= 700) {
-    el.innerHTML = renderIssueTable(issues);
+    el.innerHTML = renderIssueTable(page);
   } else {
-    el.innerHTML = issues.map(issue => renderIssueCard(issue)).join('');
+    el.innerHTML = page.map(issue => renderIssueCard(issue)).join('');
   }
+
+  // Infinite scroll sentinel
+  if (hasMore) {
+    _makeInfiniteScrollSentinel(el, el, () => {
+      _issuesShown += 50;
+      renderIssues();
+    });
+  }
+  if (isMobile()) _syncMobileFilterBar();
 }
 
 function setIssueView(mode) {
@@ -4618,11 +5422,16 @@ async function openIssueDetail(repo, number, title) {
   if (body) body.innerHTML = '<div class="chat-empty">Loading…</div>';
   panel.style.display = 'flex';
   split.classList.add('detail-open');
+  // Mobile: update topbar title + hide filter bar in detail view
+  setMobileTitle(`#${number}${title ? ' ' + title : ''}`, true);
+  if (isMobile()) _setMobileFilterBar(null);
   updateHash();
 
   try {
     const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${number}`);
     if (body) body.innerHTML = renderIssueDetailContent(data);
+    // Mobile: update title with actual issue title
+    if (isMobile() && data.title) setMobileTitle(`#${number} ${data.title}`, true);
   } catch(e) {
     if (body) body.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
   }
@@ -4635,6 +5444,7 @@ function closeIssueDetail() {
   split.classList.remove('detail-open');
   _issueDetailRepo = '';
   _issueDetailNumber = 0;
+  _syncMobileState();
   updateHash();
 }
 

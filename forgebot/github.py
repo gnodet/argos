@@ -631,3 +631,168 @@ def invalidate_issues_cache(repo: str = "") -> None:
                 del _issues_cache[k]
         else:
             _issues_cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# Issue detail (full body + comments)
+# ---------------------------------------------------------------------------
+
+_ISSUE_DETAIL_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      number title url state createdAt updatedAt
+      author { login avatarUrl }
+      labels(first: 20) { nodes { name color } }
+      body
+      comments(first: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
+        totalCount
+        nodes {
+          author { login avatarUrl }
+          body
+          createdAt
+          url
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_issue_detail(repo: str, number: int) -> dict | None:
+    """Fetch full detail for a single issue (body + comments). Not cached."""
+    owner, name = repo.split("/", 1)
+    try:
+        data = _gh_graphql(_ISSUE_DETAIL_QUERY,
+                             {"owner": owner, "name": name, "number": number})
+        issue = data.get("repository", {}).get("issue")
+        if not issue:
+            return None
+        labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
+        label_colors = {
+            n["name"]: n["color"]
+            for n in issue.get("labels", {}).get("nodes", [])
+        }
+        comments_nodes = issue.get("comments", {}).get("nodes", [])
+        comments = [
+            {
+                "author": c.get("author", {}).get("login", ""),
+                "avatar": c.get("author", {}).get("avatarUrl", ""),
+                "body": c.get("body", ""),
+                "created_at": c.get("createdAt", ""),
+                "url": c.get("url", ""),
+            }
+            for c in comments_nodes
+        ]
+        return {
+            "number": issue["number"],
+            "title": issue["title"],
+            "url": issue["url"],
+            "state": issue["state"],
+            "created_at": issue["createdAt"],
+            "updated_at": issue["updatedAt"],
+            "author": issue.get("author", {}).get("login", ""),
+            "avatar": issue.get("author", {}).get("avatarUrl", ""),
+            "labels": labels,
+            "label_colors": label_colors,
+            "body": issue.get("body") or "",
+            "comments_count": issue.get("comments", {}).get("totalCount", 0),
+            "comments": comments,
+        }
+    except Exception as e:
+        log.warning("fetch_issue_detail %s#%s: %s", repo, number, e)
+        return None
+
+
+# --- Ref tooltip (PR-or-issue) ---
+
+_REF_TOOLTIP_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pr: pullRequest(number: $number) {
+      number title url state createdAt updatedAt
+      author { login }
+      labels(first: 10) { nodes { name color } }
+      additions deletions
+      comments { totalCount }
+    }
+    issue(number: $number) {
+      number title url state createdAt updatedAt
+      author { login }
+      labels(first: 10) { nodes { name color } }
+      comments { totalCount }
+      body
+    }
+  }
+}
+"""
+
+_ref_tooltip_cache: dict[str, dict] = {}
+_ref_tooltip_cache_lock = threading.Lock()
+_REF_TOOLTIP_TTL = 300  # 5 minutes
+
+
+def fetch_ref_tooltip(repo: str, number: int) -> dict | None:
+    """Resolve a #N ref to either a PR or issue tooltip payload. Cached."""
+    cache_key = f"{repo}#{number}"
+    with _ref_tooltip_cache_lock:
+        cached = _ref_tooltip_cache.get(cache_key)
+        if cached and time.time() - cached["_ts"] < _REF_TOOLTIP_TTL:
+            return {k: v for k, v in cached.items() if k != "_ts"}
+
+    owner, name = repo.split("/", 1)
+    try:
+        data = _gh_graphql(_REF_TOOLTIP_QUERY, {"owner": owner, "name": name, "number": number})
+        repo_data = data.get("repository") or {}
+        pr_node = repo_data.get("pr")
+        issue_node = repo_data.get("issue")
+
+        if pr_node:
+            labels = [n["name"] for n in pr_node.get("labels", {}).get("nodes", [])]
+            label_colors = {n["name"]: n["color"] for n in pr_node.get("labels", {}).get("nodes", [])}
+            result = {
+                "type": "pr",
+                "number": pr_node["number"],
+                "title": pr_node["title"],
+                "url": pr_node["url"],
+                "state": pr_node["state"],
+                "created_at": pr_node["createdAt"],
+                "updated_at": pr_node["updatedAt"],
+                "author": (pr_node.get("author") or {}).get("login", ""),
+                "labels": labels,
+                "label_colors": label_colors,
+                "additions": pr_node.get("additions", 0),
+                "deletions": pr_node.get("deletions", 0),
+                "comments": (pr_node.get("comments") or {}).get("totalCount", 0),
+            }
+        elif issue_node:
+            labels = [n["name"] for n in issue_node.get("labels", {}).get("nodes", [])]
+            label_colors = {n["name"]: n["color"] for n in issue_node.get("labels", {}).get("nodes", [])}
+            body = (issue_node.get("body") or "")
+            body_preview = body[:300] + ("…" if len(body) > 300 else "")
+            result = {
+                "type": "issue",
+                "number": issue_node["number"],
+                "title": issue_node["title"],
+                "url": issue_node["url"],
+                "state": issue_node["state"],
+                "created_at": issue_node["createdAt"],
+                "updated_at": issue_node["updatedAt"],
+                "author": (issue_node.get("author") or {}).get("login", ""),
+                "labels": labels,
+                "label_colors": label_colors,
+                "comments": (issue_node.get("comments") or {}).get("totalCount", 0),
+                "body_preview": body_preview,
+            }
+        else:
+            return None
+
+        result["_ts"] = time.time()
+        with _ref_tooltip_cache_lock:
+            _ref_tooltip_cache[cache_key] = result
+        return {k: v for k, v in result.items() if k != "_ts"}
+
+    except Exception as e:
+        log.warning("fetch_ref_tooltip %s#%s: %s", repo, number, e)
+        return None

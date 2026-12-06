@@ -5,8 +5,25 @@
   --accent: #38bdf8; --green: #4ade80; --red: #f87171;
   --yellow: #facc15; --purple: #a78bfa; --orange: #fb923c;
   --radius: 8px;
+  /* iOS safe area insets (zero on non-notch devices) */
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  /* Mobile topbar height: 44px + notch/Dynamic Island padding */
+  --topbar-h: calc(44px + var(--sat));
+  /* Mobile filter bar height: 42px (shown below topbar when context has filters) */
+  --filterbar-h: 42px;
+  /* Combined: topbar + filter bar */
+  --topbars-h: calc(var(--topbar-h) + var(--filterbar-h));
+  /* Bottom bar height: 52px + home indicator */
+  --bottombar-h: calc(56px + var(--sab) + .5rem + .5rem); /* pill 56px + float gap + content clearance */
 }
 body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+/* In standalone PWA mode, expand body to fill the entire screen */
+@media (display-mode: standalone) {
+  body { height: 100dvh; }
+}
 a { color: #7dd3fc; text-decoration: none; }
 a:visited { color: #a5b4fc; }
 a:hover { text-decoration: underline; color: #bae6fd; }
@@ -82,40 +99,534 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
 .new-session-btn:hover { opacity: .85; }
 
 /* Main area */
+/* ═══════════════════════════════════════════════════════════
+   Mobile floating top bar  (hidden on desktop ≥ 900px)
+   iOS-style: 44px bar + safe-area-inset-top (Dynamic Island / notch)
+   ═══════════════════════════════════════════════════════════ */
+/* ── Mobile top chrome: single fixed wrapper, one blur layer ── */
+.mobile-topchrome {
+  display: none; /* shown via media query */
+  position: fixed; top: 0; left: 0; right: 0; z-index: 300;
+  flex-direction: column;
+  background: rgba(15,23,42,.55);
+  backdrop-filter: blur(8px) saturate(1.5);
+  -webkit-backdrop-filter: blur(8px) saturate(1.5);
+}
+.mobile-topbar {
+  display: flex;
+  height: var(--topbar-h);
+  padding-top: var(--sat);
+  align-items: center;
+  padding-left: max(.75rem, var(--sal));
+  padding-right: max(.75rem, var(--sar));
+  gap: .5rem;
+}
+/* Border lives on the bottom of the whole chrome block */
+body:not(.mobile-filterbar-active) .mobile-topchrome {
+  border-bottom: 0.5px solid rgba(255,255,255,.10);
+}
+/* GitHub-style circular icon buttons */
+.mobile-topbar-back {
+  flex-shrink: 0;
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.10);
+  border: 0.5px solid rgba(255,255,255,.18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
+  color: var(--fg);
+  font-size: 1.1rem; font-weight: 400; line-height: 1;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .12s;
+}
+.mobile-topbar-back:active { background: rgba(255,255,255,.18); }
+.mobile-topbar-back.hidden { visibility: hidden; pointer-events: none; }
+.mobile-topbar-title {
+  flex: 1; min-width: 0;
+  text-align: center;
+  font-size: 1.0625rem; /* 17px */
+  font-weight: 700;
+  color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mobile-topbar-menu { flex-shrink: 0; position: relative; }
+.mobile-topbar-menu-btn {
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.10);
+  border: 0.5px solid rgba(255,255,255,.18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
+  color: var(--fg);
+  font-size: 1.1rem; line-height: 1;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .12s;
+}
+.mobile-topbar-menu-btn:active { background: rgba(255,255,255,.18); }
+.mobile-topbar-dropdown {
+  display: none;
+  position: fixed;
+  top: calc(var(--topbar-h) + 4px);
+  right: max(.75rem, var(--sar));
+  background: rgba(28,37,54,.96);
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  border: 0.5px solid rgba(255,255,255,.12);
+  border-radius: 14px; /* iOS action sheet corner radius */
+  z-index: 400; min-width: 200px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.7), 0 0 0 0.5px rgba(0,0,0,.3);
+  overflow: hidden;
+  /* iOS menu animation origin: top-right */
+  transform-origin: top right;
+  animation: none;
+}
+.mobile-topbar-dropdown.open {
+  display: block;
+  animation: ios-menu-in .18s cubic-bezier(.34,1.4,.64,1) both;
+}
+@keyframes ios-menu-in {
+  from { opacity: 0; transform: scale(.85); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.mobile-menu-section-label {
+  padding: .55rem 1rem .2rem;
+  font-size: .68rem; font-weight: 600;
+  color: var(--fg3);
+  text-transform: uppercase; letter-spacing: .07em;
+}
+.mobile-menu-divider { height: 0.5px; background: rgba(255,255,255,.1); margin: .2rem 0; }
+.mobile-menu-item {
+  padding: .72rem 1rem;
+  font-size: .9375rem; /* 15px — iOS list cell */
+  font-weight: 400;
+  color: var(--fg);
+  cursor: pointer;
+  display: flex; align-items: center; gap: .6rem;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .1s;
+}
+.mobile-menu-item:active { background: rgba(255,255,255,.08); }
+
+/* ═══════════════════════════════════════════════════════════
+   Mobile bottom tab bar — pill rectangle, glass translucent
+   Aligned horizontally with top bar buttons (.75rem + sal/sar)
+   Floats above home indicator safe area
+   ═══════════════════════════════════════════════════════════ */
+.mobile-bottom-tabs {
+  display: none;
+  position: fixed;
+  /* Float above home indicator: sab + small gap */
+  bottom: calc(var(--sab) + .5rem);
+  /* Align with top bar button edges */
+  left: max(.75rem, var(--sal));
+  right: max(.75rem, var(--sar));
+  z-index: 290;
+  height: 56px;
+  /* Pill shape: fully rounded left and right */
+  border-radius: 28px;
+  /* Glass translucent — same recipe as top bar */
+  background: rgba(15,23,42,.92);
+  backdrop-filter: blur(3px) saturate(1.2);
+  -webkit-backdrop-filter: blur(3px) saturate(1.2);
+  border: 0.5px solid rgba(255,255,255,.12);
+  box-shadow: 0 8px 32px rgba(0,0,0,.45);
+  padding: 0 .5rem;
+  align-items: stretch;
+  overflow: hidden;
+}
+.mobile-bottom-tab {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: .2rem;
+  cursor: pointer; padding: .35rem 0 .2rem;
+  /* iOS tab bar label: 10pt */
+  font-size: .625rem; /* 10px */
+  font-weight: 500;
+  letter-spacing: .02em;
+  color: var(--fg3);
+  border: none; background: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .15s, transform .1s;
+}
+.mobile-bottom-tab .mbt-icon {
+  font-size: 1.5rem; /* iOS tab icon: ~24pt */
+  line-height: 1;
+  transition: transform .15s;
+}
+.mobile-bottom-tab.active { color: var(--accent); }
+.mobile-bottom-tab.active .mbt-icon { transform: scale(1.08); }
+.mobile-bottom-tab:active .mbt-icon { transform: scale(.9); opacity: .7; }
+
+/* ═══════════════════════════════════════════════════════════
+   Mobile slide container + screens  — iOS push-navigation style
+   ═══════════════════════════════════════════════════════════ */
+
+/* Outer clip — only the active screen is visible */
+.mobile-slide-container {
+  display: none;                /* hidden on desktop */
+  overflow: hidden;
+  position: relative;
+  flex: 1;
+}
+/* Inner rail — holds all screens side-by-side */
+.mobile-slide-rail {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  transition: transform .28s cubic-bezier(.4,0,.2,1);
+  will-change: transform;
+}
+/* Each screen fills the viewport width */
+.mobile-slide-screen {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ── L0: project list ── */
+#mobile-project-list {
+  flex-direction: column;
+  background: var(--bg);
+  padding: 1rem .75rem 1rem;
+  gap: 0;
+}
+
+/* ── L1: project hub ── */
+#mobile-project-hub {
+  background: var(--bg);
+  padding: 1rem .75rem 1rem;
+}
+.mph-repo-header {
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--fg3);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  padding: .5rem .5rem .2rem;
+}
+.mph-group {
+  background: var(--bg2);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: .75rem;
+}
+.mph-tile {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .85rem 1rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .1s;
+  position: relative;
+}
+.mph-tile + .mph-tile::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 3.5rem; right: 0;
+  height: 0.5px;
+  background: rgba(255,255,255,.08);
+}
+.mph-tile:active { background: rgba(255,255,255,.06); }
+.mph-tile-icon {
+  font-size: 1.3rem;
+  width: 2.4rem; height: 2.4rem;
+  background: var(--bg3);
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.mph-tile-label {
+  flex: 1;
+  font-size: .9375rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+.mph-tile-count {
+  font-size: .8125rem;
+  color: var(--fg3);
+  margin-right: .15rem;
+}
+.mph-tile-badge {
+  font-size: .75rem; font-weight: 700;
+  padding: 2px 8px; border-radius: 10px;
+  background: var(--accent); color: #0f172a;
+  margin-right: .25rem;
+}
+.mph-tile-arrow {
+  font-size: .85rem;
+  color: rgba(255,255,255,.25);
+  flex-shrink: 0;
+}
+
+/* Legacy alias kept so old CSS rules still compile */
+.mobile-project-list {
+  /* now #mobile-project-list inside slide container */
+}
+/* iOS section header style */
+.mobile-project-list-header {
+  padding: .3rem .5rem .15rem;
+  font-size: .6875rem; /* 11px */
+  font-weight: 600;
+  color: var(--fg3);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+/* iOS grouped list: rounded inset card per group */
+.mobile-project-group {
+  background: var(--bg2);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: .5rem;
+}
+.mobile-project-card {
+  display: flex; align-items: center; gap: .75rem;
+  /* No border — iOS uses hairline separators between cells */
+  background: transparent;
+  padding: .9rem 1rem .9rem .9rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .1s;
+  position: relative;
+}
+/* Hairline separator between cards (iOS style) */
+.mobile-project-card + .mobile-project-card::before {
+  content: '';
+  position: absolute; top: 0; left: 3.75rem; right: 0;
+  height: 0.5px;
+  background: rgba(255,255,255,.08);
+}
+.mobile-project-card:active { background: rgba(255,255,255,.06); }
+.mobile-project-card .mpc-icon {
+  font-size: 1.75rem; flex-shrink: 0;
+  width: 2.75rem; height: 2.75rem;
+  background: var(--bg3); border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+}
+.mobile-project-card .mpc-body { flex: 1; min-width: 0; }
+.mobile-project-card .mpc-name {
+  font-size: .9375rem; /* 15px */
+  font-weight: 600; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mobile-project-card .mpc-meta {
+  font-size: .8125rem; /* 13px */
+  color: var(--fg3); margin-top: .15rem;
+  display: flex; gap: .5rem; align-items: center;
+}
+/* iOS disclosure chevron */
+.mobile-project-card .mpc-arrow {
+  font-size: .85rem; color: rgba(255,255,255,.25); flex-shrink: 0;
+  margin-left: .25rem;
+}
+.mobile-project-card .mpc-badge {
+  font-size: .75rem; font-weight: 700;
+  padding: 2px 8px; border-radius: 10px;
+  background: var(--accent); color: #0f172a;
+  margin-right: .25rem;
+}
+.mobile-project-card .mpc-watch { font-size: .75rem; color: var(--yellow); }
+
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 /* Main nav tabs (desktop) */
 .main-tabs { display: flex; align-items: center; }
 .main-tab { padding: .6rem 1rem; font-size: .82rem; font-weight: 600; color: var(--fg3); cursor: pointer; border-bottom: 2px solid transparent; }
 .main-tab:hover { color: var(--fg); }
 .main-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-/* Mobile nav dropdown */
-.main-tabs-mobile { display: none; position: relative; margin-left: 1rem; }
-.main-tab-mobile-btn { background: none; border: 1px solid var(--bg3); border-radius: 4px; color: var(--fg); font-size: .82rem; font-weight: 600; padding: .3rem .7rem; cursor: pointer; display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
-.main-tab-mobile-btn:hover { border-color: var(--accent); }
-.main-tab-mobile-dropdown { display: none; position: absolute; top: calc(100% + 4px); left: 0; background: var(--bg2); border: 1px solid var(--bg3); border-radius: var(--radius); z-index: 200; min-width: 140px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-.main-tab-mobile-dropdown.open { display: block; }
-.main-tab-mobile-item { padding: .5rem 1rem; font-size: .82rem; font-weight: 600; color: var(--fg3); cursor: pointer; }
-.main-tab-mobile-item:hover { background: var(--bg3); color: var(--fg); }
-.main-tab-mobile-item.active { color: var(--accent); }
+
+/* Mobile nav dropdown (legacy) */
+.main-tab-mobile-dropdown { display: none; }
+
+/* ═══════════════════════════════════════════════════════════
+   Mobile filter bar — lives inside .mobile-topchrome wrapper
+   No blur/background of its own — inherited from the wrapper
+   ═══════════════════════════════════════════════════════════ */
+.mobile-filter-bar {
+  /* Hidden by default: zero height, no overflow */
+  display: flex;
+  height: 0;
+  overflow: hidden;
+  align-items: center;
+  padding: 0 max(.75rem, var(--sal));
+  gap: .4rem;
+  /* Horizontal scroll when visible */
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* Border only at the bottom of the whole chrome block */
+  transition: height .15s ease;
+}
+.mobile-filter-bar::-webkit-scrollbar { display: none; }
+
+/* Active state: expand to full height + show border on parent */
+body.mobile-filterbar-active .mobile-filter-bar {
+  height: var(--filterbar-h);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+body.mobile-filterbar-active .mobile-topchrome {
+  border-bottom: 0.5px solid rgba(255,255,255,.10);
+}
+
+/* mfb-dropdown: portal dropdown, position set via JS (fixed to viewport) */
+.mfb-dropdown {
+  z-index: 500 !important;
+  position: fixed !important;
+}
+.mfb-dropdown .col-dd-item,
+.mfb-dropdown .col-dd-sort { padding: .45rem .6rem; font-size: .8rem; }
+.mfb-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .22rem .65rem;
+  border-radius: 999px;
+  background: rgba(255,255,255,.08);
+  border: 0.5px solid rgba(255,255,255,.16);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.10);
+  color: var(--fg2);
+  font-size: .75rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .12s, color .12s;
+}
+.mfb-pill:active { background: rgba(255,255,255,.16); }
+.mfb-pill.active {
+  background: rgba(56,189,248,.18);
+  border-color: rgba(56,189,248,.4);
+  color: var(--accent);
+}
+.mfb-pill select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  padding: 0;
+}
+
 @media (max-width: 899px) {
+  /* Show the floating topbar, hide desktop header */
+  .mobile-topchrome { display: flex; }
+  .app-header { display: none; }
   .main-tabs { display: none; }
-  .main-tabs-mobile { display: flex; align-items: center; }
+
+  /* Mobile: body scrolls, content flows under fixed topbars */
+  body { overflow-y: auto; height: auto; min-height: 100vh; }
+  .main { padding-top: 0; overflow: visible; height: auto; }
+  .pane { height: auto; }
+  .pane.active { overflow: visible; height: auto; }
+  /* On mobile, panes start below the fixed topbar */
+  #pane-projects.active { padding-top: var(--topbar-h); }
+
+  /* Slide container: on mobile, sits in normal flow pushed down by the topbar height */
+  .mobile-slide-container {
+    display: none;
+  }
+  /* Only show when projects pane is active */
+  #pane-projects.active .mobile-slide-container {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - var(--topbar-h));
+    position: sticky;
+    top: var(--topbar-h);
+    overflow: hidden;
+  }
+  /* When filter bar is active: shift down to clear the second bar */
+  body.mobile-filterbar-active #pane-projects.active {
+    padding-top: var(--topbars-h);
+  }
+  body.mobile-filterbar-active #pane-projects.active .mobile-slide-container {
+    height: calc(100vh - var(--topbars-h));
+    top: var(--topbars-h);
+  }
+  /* Rail and screens fill the container */
+  .mobile-slide-rail { height: 100%; }
+  .mobile-slide-screen { height: 100%; }
+
+  /* proj-content is a screen inside the rail — keep it visible/scrollable */
+  .proj-content {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-top: .75rem;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  /* L2 mobile PR content screen */
+  #mobile-proj-content {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 1rem .75rem calc(var(--bottombar-h, 0px) + 1rem);
+    box-sizing: border-box;
+  }
+
+
+  /* Default top padding for non-slide content areas */
+  #issues-content {
+    overflow-y: visible;
+    padding-top: calc(var(--topbar-h) + .75rem) !important;
+  }
+  .chat-sidebar, .chat-main { padding-top: calc(var(--topbar-h) + .75rem); }
+
+  /* When filter bar is active, content shifts down by filterbar-h additionally */
+  body.mobile-filterbar-active .proj-content {
+    padding-top: calc(var(--filterbar-h) + .75rem) !important; /* filter bar is part of the container offset, add spacing */
+  }
+  body.mobile-filterbar-active #issues-content {
+    padding-top: calc(var(--topbars-h) + .75rem) !important;
+  }
   /* Mobile chat: hide resizer, full-width list or view */
   .chat-resizer { display: none; }
   .chat-sidebar { width: 100%; border-right: none; }
   #pane-chat { flex-direction: column; }
-  /* By default on mobile show only the sidebar (list view) */
   #pane-chat .chat-sidebar { display: flex; }
   #pane-chat .chat-main { display: none; }
-  /* When a session is open, flip to chat-view */
   #pane-chat.chat-view-open .chat-sidebar { display: none; }
   #pane-chat.chat-view-open .chat-main { display: flex; }
-  /* Mobile back bar above session bar */
-  .chat-back-bar { display: flex; align-items: center; gap: .5rem; padding: .4rem .75rem; background: var(--bg2); border-bottom: 1px solid var(--bg3); flex-shrink: 0; }
-  .chat-back-btn { background: none; border: none; color: var(--accent); font-weight: 700; font-size: .9rem; cursor: pointer; padding: .15rem .4rem; border-radius: 4px; display: flex; align-items: center; gap: .3rem; }
-  .chat-back-btn:hover { background: var(--bg3); }
-  .chat-back-title { font-size: .78rem; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+  /* Suppress the in-pane back bar for chat — the topbar back button handles it */
+  .chat-back-bar { display: none !important; }
+
+  /* When bottom-tabs are shown, add padding to content */
+  .mobile-bottom-tabs-active .proj-content { padding-bottom: calc(var(--bottombar-h) + 1rem); }
+  .mobile-bottom-tabs-active #issues-content { padding-bottom: calc(var(--bottombar-h) + 1rem); }
+
+  /* On mobile, always hide the desktop tab strips, filters, and proj-content (we use the slide rail instead) */
+  .proj-tabs { display: none !important; }
+  #issues-repo-tabs { display: none !important; }
+  .proj-filters { display: none !important; }
+  .col-filter-bar { display: none !important; }
+  .issues-filters { display: none !important; }
+  .col-filter-bar#issues-col-filter-bar { display: none !important; }
+  /* proj-content is the desktop PR list — hidden on mobile, rail has mobile-proj-content */
+  #proj-content { display: none !important; }
+
+  /* Hide the in-pane issue detail back bar — topbar back handles it */
+  .issue-detail-back-bar { display: none !important; }
+
+  /* Project-list mode: controlled by JS _slideTo() — no CSS class needed anymore */
+
+  /* Show mobile bottom tab bar ONLY when a project is selected */
+  .mobile-bottom-tabs-active .mobile-bottom-tabs { display: flex; }
+
+  /* Smaller padding on proj-filters (desktop) */
+  .proj-filters { padding: .5rem .75rem; }
 }
+
 /* On desktop the back bar is hidden */
 .chat-back-bar { display: none; }
 /* Desktop: chat-main is a flex column filling space */
@@ -262,7 +773,7 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
   .proj-filters.pf-search-open #pf-search { order: 10; flex: 1 1 100%; }
   .proj-filters { padding: .5rem .75rem; }
 }
-.proj-content { flex: 1; overflow-y: auto; padding: 0 .75rem 1rem; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); }
+.proj-content { flex: 1; overflow-y: auto; padding: 0 .75rem 1rem; padding-bottom: calc(1rem + var(--sab)); }
 .proj-content > .jobs-table { margin: 0 -.75rem; width: calc(100% + 1.5rem); }
 .proj-content > .pr-card:first-child { margin-top: 1rem; }
 .pr-card { background: var(--bg2); border: 1px solid var(--bg3); border-radius: var(--radius); padding: .75rem 1rem; margin-bottom: .5rem; transition: border-color .15s; max-width: 100%; box-sizing: border-box; overflow: visible; }

@@ -189,9 +189,23 @@ class ForgebotHandler(BaseHTTPRequestHandler):
         elif path == "/forgebot-ui.js":
             _static_resp(self, 200, render_js(), "application/javascript; charset=utf-8")
 
+        elif path == "/forgebot-icon.png":
+            icon_path = SCRIPTS_DIR / "forgebot-icon.png"
+            if icon_path.exists():
+                data = icon_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(404); self.end_headers()
+
         elif path == "/api/sessions":
             result = sessions.list_sessions(
                 limit=int(qs.get("limit", ["50"])[0]),
+                offset=int(qs.get("offset", ["0"])[0]),
                 status=qs.get("status", [""])[0],
                 session_type=qs.get("type", [""])[0],
                 project=qs.get("project", [""])[0],
@@ -237,6 +251,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             with _pause_lock:
                 paused = _PAUSED
             from .config import _shutting_down
+            import os as _os
             _json_resp(self, 200, {
                 "max_workers": MAX_WORKERS,
                 "default_model": DEFAULT_MODEL,
@@ -246,6 +261,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 "shutting_down": _shutting_down,
                 "coalesce_window": _COALESCE_WINDOW_S,
                 "poll_interval": POLL_INTERVAL,
+                "gh_user": _os.environ.get("FORGEBOT_GH_USER", "gnodet"),
             })
 
         elif path == "/api/projects":
@@ -498,6 +514,33 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             _json_resp(self, 200, {
                 "content": _ENV_FILE.read_text() if _ENV_FILE.is_file() else "",
             })
+
+        elif path == "/api/issues/detail":
+            qs = parse_qs(urlparse(self.path).query)
+            repo = qs.get("repo", [""])[0]
+            number = int(qs.get("number", ["0"])[0])
+            if not repo or not number:
+                _json_resp(self, 400, {"error": "repo and number required"})
+            else:
+                detail = github.fetch_issue_detail(repo, number)
+                if detail is None:
+                    _json_resp(self, 404, {"error": "Issue not found"})
+                else:
+                    _json_resp(self, 200, detail)
+
+        elif path.startswith("/api/ref/"):
+            # /api/ref/{owner}/{repo}/{number} — resolve PR-or-issue for tooltip
+            ref_parts = path.split("/")
+            if len(ref_parts) >= 6:
+                ref_repo = f"{ref_parts[3]}/{ref_parts[4]}"
+                ref_num = int(ref_parts[5])
+                result = github.fetch_ref_tooltip(ref_repo, ref_num)
+                if result is None:
+                    _json_resp(self, 404, {"error": "Not found"})
+                else:
+                    _json_resp(self, 200, result)
+            else:
+                _json_resp(self, 400, {"error": "use /api/ref/{owner}/{repo}/{number}"})
 
         elif path == "/api/issues":
             qs = parse_qs(urlparse(self.path).query)

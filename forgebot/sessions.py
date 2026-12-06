@@ -489,8 +489,8 @@ def get_session(session_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
-def list_sessions(limit: int = 50, status: str = "", session_type: str = "",
-                  project: str = "") -> list[dict]:
+def list_sessions(limit: int = 50, offset: int = 0, status: str = "",
+                  session_type: str = "", project: str = "") -> dict:
     clauses = []
     params = []
     if status:
@@ -508,14 +508,45 @@ def list_sessions(limit: int = 50, status: str = "", session_type: str = "",
     where = " AND ".join(clauses)
     if where:
         where = "WHERE " + where
+    # Always surface running sessions on top regardless of offset
+    running_rows: list[dict] = []
+    if offset == 0:
+        with _db_lock:
+            conn = _get_db()
+            running_clause = ("WHERE status = 'running'" if not clauses
+                              else where + " AND status = 'running'")
+            running_rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM sessions {running_clause} ORDER BY created_at DESC",
+                params,
+            ).fetchall()]
+            conn.close()
+    running_ids = {r["id"] for r in running_rows}
+    # Exclude running from the main paginated query to avoid duplicates
+    excl_clause = where
+    excl_params = list(params)
+    if running_ids:
+        placeholders = ",".join("?" * len(running_ids))
+        excl_clause = (where + f" AND id NOT IN ({placeholders})"
+                       if where else f"WHERE id NOT IN ({placeholders})")
+        excl_params = list(params) + list(running_ids)
+    fetch = limit + 1  # fetch one extra to detect has_more
     with _db_lock:
         conn = _get_db()
         rows = conn.execute(
-            f"SELECT * FROM sessions {where} ORDER BY created_at DESC LIMIT ?",
-            (*params, limit),
+            f"SELECT * FROM sessions {excl_clause} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (*excl_params, fetch, offset),
         ).fetchall()
         conn.close()
-    return [dict(r) for r in rows]
+    has_more = len(rows) > limit
+    page_rows = [dict(r) for r in rows[:limit]]
+    # Merge: running (offset==0 only) then page, dedup
+    seen: set = set()
+    merged: list[dict] = []
+    for r in running_rows + page_rows:
+        if r["id"] not in seen:
+            seen.add(r["id"])
+            merged.append(r)
+    return {"sessions": merged, "has_more": has_more, "offset": offset}
 
 
 def get_transcript(session_id: str, since_seq: int = 0) -> list[dict]:
