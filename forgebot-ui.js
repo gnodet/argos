@@ -4477,10 +4477,10 @@ function renderIssueTable(issues) {
 
     const disableImpl = !!(jobInfo && jobInfo.status === 'running');
     const implBtn = `<button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}',${issue.number},'implement','${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      onclick="issueAction('${_issuesRepo}',${issue.number},'implement','${escHtml(issue.title.replace(/'/g, "\\'"))}',this)"
       title="Implement" style="padding:1px 7px;font-size:.68rem">🔧</button>`;
     const discBtn = `<button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}',${issue.number},'discuss','${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      onclick="issueAction('${_issuesRepo}',${issue.number},'discuss','${escHtml(issue.title.replace(/'/g, "\\'"))}',this)"
       title="Discuss" style="padding:1px 7px;font-size:.68rem">💬</button>`;
 
     return `<tr>
@@ -4564,10 +4564,10 @@ function renderIssueCard(issue) {
   </div>
   <div class="issue-actions">
     <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
       title="Queue a fix-issue job to implement this issue on a new branch">🔧 Implement</button>
     <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
       title="Queue an agent to analyse this issue and post a GitHub comment">💬 Discuss</button>
     ${jobBadgeHtml}
   </div>
@@ -4692,10 +4692,10 @@ function renderIssueDetailContent(issue) {
     ${commentsHtml}
     <div class="issue-detail-actions">
       <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
         title="Queue a fix-issue job">🔧 Implement</button>
       <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}')"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
         title="Queue an agent to analyse and comment">💬 Discuss</button>
     </div>
   `;
@@ -4706,10 +4706,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && _issueDetailNumber) closeIssueDetail();
 });
 
-async function issueAction(repo, number, action, title) {
-  const btn = event.currentTarget;
-  btn.disabled = true;
-  btn.textContent = action === 'implement' ? '⏳ Queueing…' : '⏳ Queueing…';
+async function issueAction(repo, number, action, title, btn) {
+  if (!btn) btn = event?.currentTarget;
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Queueing…'; }
   try {
     const resp = await fetch('/api/issues/enqueue', {
       method: 'POST',
