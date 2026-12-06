@@ -713,7 +713,6 @@ body.mobile-filterbar-active .mobile-topchrome {
 .col-dropdown .col-dd-item { padding: .3rem .6rem; font-size: .72rem; cursor: pointer; display: flex; align-items: center; gap: .4rem; text-transform: none; color: var(--fg); }
 .col-dropdown .col-dd-item:hover { background: var(--bg3); }
 .col-dropdown .col-dd-item.selected { color: var(--accent); }
-.col-dropdown .col-dd-search { margin: .3rem .4rem; padding: .25rem .4rem; background: var(--bg); border: 1px solid var(--bg3); border-radius: 3px; color: var(--fg); font-size: 1rem; width: calc(100% - .8rem); }
 .col-dropdown .col-dd-divider { border-top: 1px solid var(--bg3); margin: .2rem 0; }
 .col-dropdown .col-dd-sort { padding: .3rem .6rem; font-size: .72rem; cursor: pointer; display: flex; align-items: center; gap: .4rem; text-transform: none; color: var(--fg2); }
 .col-dropdown .col-dd-sort:hover { background: var(--bg3); color: var(--fg); }

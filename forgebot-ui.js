@@ -1232,7 +1232,6 @@ function _openMFBDropdown(e, tableId, col, noSort) {
   dd.className = 'col-dropdown open mfb-dropdown';
   dd.onclick = e2 => e2.stopPropagation();
   dd.innerHTML = sortRows +
-    (allVals.length > 8 ? `<input class="col-dd-search" placeholder="Search…" oninput="_filterDropdownItems(this)">` : '') +
     (allVals.length
       ? allVals.map(v => `<div class="col-dd-item ${activeVals.has(v)?'selected':''}" onclick="_toggleColFilter('${tableId}','${col}',this)" data-val="${escHtml(v)}">${activeVals.has(v)?'✓ ':''}${escHtml(v)}</div>`).join('')
       : `<div class="col-dd-item" style="color:var(--fg3);cursor:default">No values</div>`);
@@ -1250,9 +1249,6 @@ function _openMFBDropdown(e, tableId, col, noSort) {
   if (overflowRight > 0) dd.style.left = (rect.left - overflowRight) + 'px';
 
   _openDropdown = dd;
-  const search = dd.querySelector('.col-dd-search');
-  // Don't focus on mobile — triggers iOS viewport zoom even at font-size 1rem
-  if (search && !isMobile()) search.focus();
 }
 
 // Build filter pills for the PRs list view
