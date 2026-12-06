@@ -1251,7 +1251,8 @@ function _openMFBDropdown(e, tableId, col, noSort) {
 
   _openDropdown = dd;
   const search = dd.querySelector('.col-dd-search');
-  if (search) search.focus();
+  // Don't focus on mobile — triggers iOS viewport zoom even at font-size 1rem
+  if (search && !isMobile()) search.focus();
 }
 
 // Build filter pills for the PRs list view
