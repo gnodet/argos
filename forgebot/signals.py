@@ -7,11 +7,13 @@ import threading
 import time
 from typing import Optional
 
+import forgebot.config as cfg
 from .config import (
-    _COALESCE_WINDOW_S, _PAUSED, _pause_lock, _pending_lock,
+    _COALESCE_WINDOW_S, _pause_lock, _pending_lock,
     ALL_SIGNALS, BOT_USER, REGISTRY_FILE, SIGNAL_TO_JOB_TYPE,
 )
-from .db import _db_lock, _get_db, _sse_publish, log
+from .db import _sse_publish, log
+from .utils import save_json, Result, db_conn
 
 # ---------------------------------------------------------------------------
 # Event history — in-memory ring buffer (500 entries, never persisted)
@@ -116,13 +118,21 @@ def _repos_with_poll_wildcard() -> set[str]:
 _pr_has_listeners = _pr_has_direct_listeners
 
 
+def get_paused_repos() -> set[str]:
+    with _registry_lock:
+        return {
+            entry["repo"]
+            for entry in _listeners.values()
+            if entry.get("pr", 0) == 0 and entry.get("paused")
+        }
+
+
 def load_registry() -> None:
     global _listeners, _pr_state, _babysit_prs
     if not REGISTRY_FILE.exists():
         return
     try:
-        with open(REGISTRY_FILE) as f:
-            data = json.load(f)
+        data = json.loads(REGISTRY_FILE.read_text())
         with _registry_lock:
             _listeners = data.get("listeners", {})
             _pr_state = data.get("pr_state", {})
@@ -152,36 +162,30 @@ def load_registry() -> None:
 
 
 def save_registry() -> None:
-    tmp = REGISTRY_FILE.with_suffix(".tmp")
-    try:
-        with _registry_lock:
-            data = {
-                "listeners": dict(_listeners),
-                "pr_state": dict(_pr_state),
-                "babysit_prs": dict(_babysit_prs),
-            }
-        with open(tmp, "w") as f:
-            json.dump(data, f, indent=2)
-        tmp.replace(REGISTRY_FILE)
-    except Exception as e:
-        log.error("Failed to save registry: %s", e)
+    with _registry_lock:
+        data = {
+            "listeners": dict(_listeners),
+            "pr_state": dict(_pr_state),
+            "babysit_prs": dict(_babysit_prs),
+        }
+    save_json(REGISTRY_FILE, data)
 
 
-def add_watch(entry: dict) -> tuple[bool, str]:
+def add_watch(entry: dict) -> Result:
     repo = entry.get("repo", "").strip()
     pr = entry.get("pr")
     route = entry.get("route", "forgebot").strip()
 
     if not repo or pr is None:
-        return False, "repo and pr are required"
+        return Result(False, "repo and pr are required")
     try:
         pr = int(pr)
     except (TypeError, ValueError):
-        return False, "pr must be an integer"
+        return Result(False, "pr must be an integer")
     if pr < 0:
-        return False, "pr must be a non-negative integer (0 = wildcard)"
+        return Result(False, "pr must be a non-negative integer (0 = wildcard)")
     if not re.match(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$", repo):
-        return False, "repo must be in owner/repo format"
+        return Result(False, "repo must be in owner/repo format")
 
     raw_signals = entry.get("signals", ["*"])
     if raw_signals == ["*"] or "*" in raw_signals:
@@ -189,7 +193,7 @@ def add_watch(entry: dict) -> tuple[bool, str]:
     else:
         invalid = set(raw_signals) - ALL_SIGNALS
         if invalid:
-            return False, f"Unknown signals: {invalid}. Valid: {ALL_SIGNALS}"
+            return Result(False, f"Unknown signals: {invalid}. Valid: {ALL_SIGNALS}")
         signals = list(raw_signals)
 
     lkey = _listener_key(repo, pr, route)
@@ -230,16 +234,16 @@ def add_watch(entry: dict) -> tuple[bool, str]:
     sig_desc = "*" if signals == ["*"] else ",".join(signals)
     pr_desc = "wildcard" if pr == 0 else str(pr)
     log.info("%s listener: %s (pr=%s, signals=%s)", action, lkey, pr_desc, sig_desc)
-    return True, f"{action} listener {lkey} (signals={sig_desc})"
+    return Result(True, f"{action} listener {lkey} (signals={sig_desc})")
 
 
-def remove_watch(repo: str, pr: int, route: Optional[str] = None) -> tuple[bool, str]:
+def remove_watch(repo: str, pr: int, route: Optional[str] = None) -> Result:
     prkey = _pr_key(repo, pr)
     with _registry_lock:
         if route:
             lkey = _listener_key(repo, pr, route)
             if lkey not in _listeners:
-                return False, f"No listener found for {lkey}"
+                return Result(False, f"No listener found for {lkey}")
             del _listeners[lkey]
             if not _pr_has_listeners(prkey):
                 _pr_state.pop(prkey, None)
@@ -247,7 +251,7 @@ def remove_watch(repo: str, pr: int, route: Optional[str] = None) -> tuple[bool,
         else:
             to_remove = [k for k in _listeners if k.startswith(prkey + "@")]
             if not to_remove:
-                return False, f"No listeners found for {prkey}"
+                return Result(False, f"No listeners found for {prkey}")
             for k in to_remove:
                 del _listeners[k]
             _pr_state.pop(prkey, None)
@@ -263,7 +267,7 @@ def remove_watch(repo: str, pr: int, route: Optional[str] = None) -> tuple[bool,
             if q and q.get("timer") is not None:
                 q["timer"].cancel()
 
-    return True, f"Removed {len(removed)} listener(s): {', '.join(removed)}"
+    return Result(True, f"Removed {len(removed)} listener(s): {', '.join(removed)}")
 
 
 def list_watches() -> list[dict]:
@@ -274,35 +278,35 @@ def list_watches() -> list[dict]:
         ]
 
 
-def pause_watch(repo: str, pr: int, route: str) -> tuple[bool, str]:
+def pause_watch(repo: str, pr: int, route: str) -> Result:
     lkey = _listener_key(repo, pr, route)
     with _registry_lock:
         if lkey not in _listeners:
-            return False, f"No listener found for {lkey}"
+            return Result(False, f"No listener found for {lkey}")
         _listeners[lkey]["paused"] = True
     save_registry()
     log.info("Paused listener: %s", lkey)
-    return True, f"Paused {lkey}"
+    return Result(True, f"Paused {lkey}")
 
 
-def resume_watch(repo: str, pr: int, route: str) -> tuple[bool, str]:
+def resume_watch(repo: str, pr: int, route: str) -> Result:
     lkey = _listener_key(repo, pr, route)
     with _registry_lock:
         if lkey not in _listeners:
-            return False, f"No listener found for {lkey}"
+            return Result(False, f"No listener found for {lkey}")
         _listeners[lkey]["paused"] = False
     save_registry()
     log.info("Resumed listener: %s", lkey)
-    return True, f"Resumed {lkey}"
+    return Result(True, f"Resumed {lkey}")
 
 
 # ---------------------------------------------------------------------------
 # Babysit tracking (dedicated PR set, decoupled from listeners)
 # ---------------------------------------------------------------------------
 
-def add_babysit(repo: str, pr: int, branch: str = "") -> tuple[bool, str]:
+def add_babysit(repo: str, pr: int, branch: str = "") -> Result:
     if not repo or pr <= 0:
-        return False, "repo and pr are required"
+        return Result(False, "repo and pr are required")
     prkey = _pr_key(repo, pr)
     with _registry_lock:
         existed = prkey in _babysit_prs
@@ -315,18 +319,18 @@ def add_babysit(repo: str, pr: int, branch: str = "") -> tuple[bool, str]:
     save_registry()
     action = "Updated" if existed else "Started"
     log.info("%s babysit: %s", action, prkey)
-    return True, f"{action} babysit for {prkey}"
+    return Result(True, f"{action} babysit for {prkey}")
 
 
-def remove_babysit(repo: str, pr: int) -> tuple[bool, str]:
+def remove_babysit(repo: str, pr: int) -> Result:
     prkey = _pr_key(repo, pr)
     with _registry_lock:
         if prkey not in _babysit_prs:
-            return False, f"No babysit found for {prkey}"
+            return Result(False, f"No babysit found for {prkey}")
         del _babysit_prs[prkey]
     save_registry()
     log.info("Stopped babysit: %s", prkey)
-    return True, f"Stopped babysit for {prkey}"
+    return Result(True, f"Stopped babysit for {prkey}")
 
 
 def is_babysitting(repo: str, pr: int) -> bool:
@@ -338,6 +342,11 @@ def is_babysitting(repo: str, pr: int) -> bool:
 def list_babysit_prs() -> list[dict]:
     with _registry_lock:
         return list(_babysit_prs.values())
+
+
+def get_listener_stats() -> tuple[int, int]:
+    with _registry_lock:
+        return len(_listeners), len(_pr_state)
 
 
 # ---------------------------------------------------------------------------
@@ -404,9 +413,8 @@ def _dispatch_signals(prkey: str, signals: list[str]) -> None:
     if not signals:
         return
 
-    from .config import _PAUSED, _pause_lock, _COALESCE_WINDOW_S
     with _pause_lock:
-        paused = _PAUSED
+        paused = cfg._PAUSED
     if paused:
         repo_p, pr_str_p = prkey.split("#")
         real_pr_p = int(pr_str_p)
@@ -551,10 +559,7 @@ def _startup_reconcile() -> None:
     from .queue import _dispatch_by_rules
     from .github import _pr_cache, _pr_cache_lock, _projects, _projects_lock
 
-    from .config import _pending_lock as _pl  # noqa: already imported above
-
-    with _db_lock:
-        from .queue import _dispatch_rules, _dispatch_rules_lock
+    from .queue import _dispatch_rules, _dispatch_rules_lock
     with _dispatch_rules_lock:
         if not _dispatch_rules:
             log.info("Startup reconcile: no dispatch rules configured, skipping")
@@ -567,8 +572,7 @@ def _startup_reconcile() -> None:
                 all_repos.add(repo)
 
     already_handled: set[tuple[str, int]] = set()
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         for repo in sorted(all_repos):
             with _pr_cache_lock:
                 cached = _pr_cache.get(repo)
@@ -584,7 +588,6 @@ def _startup_reconcile() -> None:
                 ).fetchone()
                 if row:
                     already_handled.add((repo, pr["number"]))
-        conn.close()
 
     checked = 0
     dispatched_signals = 0

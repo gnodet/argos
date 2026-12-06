@@ -8,10 +8,11 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional
 
+import forgebot.config as cfg
 from .config import SCRIPTS_DIR
 from .db import _sse_publish, log
+from .utils import load_json, save_json, Result
 
 _CRONS_FILE = SCRIPTS_DIR / "forgebot-crons.json"
 _crons_lock = threading.Lock()
@@ -20,25 +21,12 @@ _crons: list[dict] = []
 
 def _load_crons() -> None:
     global _crons
-    if _CRONS_FILE.exists():
-        try:
-            with open(_CRONS_FILE) as f:
-                _crons = json.load(f)
-            log.info("Loaded %d cron jobs", len(_crons))
-            return
-        except Exception as e:
-            log.warning("Failed to load crons: %s", e)
-    _crons = []
+    _crons = load_json(_CRONS_FILE, [])
+    log.info("Loaded %d cron jobs", len(_crons))
 
 
 def _save_crons() -> None:
-    try:
-        tmp = _CRONS_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_crons, f, indent=2)
-        tmp.replace(_CRONS_FILE)
-    except Exception as e:
-        log.error("Failed to save crons: %s", e)
+    save_json(_CRONS_FILE, _crons)
 
 
 def _cron_matches(expr: str, dt) -> bool:
@@ -60,6 +48,10 @@ def _cron_matches(expr: str, dt) -> bool:
         if not _cron_field_matches(part, value, lo, hi):
             return False
     return True
+
+
+def _find_cron(name: str):
+    return next((c for c in _crons if c["name"] == name), None)
 
 
 def _cron_field_matches(field: str, value: int, lo: int, hi: int) -> bool:
@@ -86,18 +78,28 @@ def _cron_field_matches(field: str, value: int, lo: int, hi: int) -> bool:
     return False
 
 
-def add_cron(entry: dict) -> tuple[bool, str]:
+def _find_cron_idx(name: str):
+    return next((i for i, c in enumerate(_crons) if c["name"] == name), None)
+
+
+def _carry_forward_state(target: dict, source: dict) -> None:
+    for key in ("last_run", "last_status", "last_duration"):
+        target[key] = source.get(key)
+    target["last_error"] = source.get("last_error", "")
+
+
+def add_cron(entry: dict) -> Result:
     name = entry.get("name", "").strip()
     if not name:
-        return False, "name is required"
+        return Result(False, "name is required")
     if not re.match(r"^[a-zA-Z0-9_-]+$", name):
-        return False, "name must be alphanumeric/hyphens/underscores"
+        return Result(False, "name must be alphanumeric/hyphens/underscores")
     schedule = entry.get("schedule", "").strip()
     if not schedule:
-        return False, "schedule is required (cron expression)"
+        return Result(False, "schedule is required (cron expression)")
     cron_type = entry.get("type", "script").strip()
     if cron_type not in ("script", "session"):
-        return False, "type must be 'script' or 'session'"
+        return Result(False, "type must be 'script' or 'session'")
 
     cron = {
         "name": name,
@@ -119,24 +121,18 @@ def add_cron(entry: dict) -> tuple[bool, str]:
 
     with _crons_lock:
         if rename_from and rename_from != name:
-            old_idx = next((i for i, c in enumerate(_crons) if c["name"] == rename_from), None)
+            old_idx = _find_cron_idx(rename_from)
             if old_idx is not None:
-                cron["last_run"] = _crons[old_idx].get("last_run")
-                cron["last_status"] = _crons[old_idx].get("last_status")
-                cron["last_error"] = _crons[old_idx].get("last_error", "")
-                cron["last_duration"] = _crons[old_idx].get("last_duration")
+                _carry_forward_state(cron, _crons[old_idx])
                 _crons[old_idx] = cron
                 action = "Renamed"
             else:
                 _crons.append(cron)
                 action = "Created"
         else:
-            existing = next((i for i, c in enumerate(_crons) if c["name"] == name), None)
+            existing = _find_cron_idx(name)
             if existing is not None:
-                cron["last_run"] = _crons[existing].get("last_run")
-                cron["last_status"] = _crons[existing].get("last_status")
-                cron["last_error"] = _crons[existing].get("last_error", "")
-                cron["last_duration"] = _crons[existing].get("last_duration")
+                _carry_forward_state(cron, _crons[existing])
                 _crons[existing] = cron
                 action = "Updated"
             else:
@@ -145,30 +141,30 @@ def add_cron(entry: dict) -> tuple[bool, str]:
         _save_crons()
 
     log.info("%s cron job: %s (%s)", action, name, schedule)
-    return True, f"{action} cron job {name}"
+    return Result(True, f"{action} cron job {name}")
 
 
-def remove_cron(name: str) -> tuple[bool, str]:
+def remove_cron(name: str) -> Result:
     with _crons_lock:
-        idx = next((i for i, c in enumerate(_crons) if c["name"] == name), None)
+        idx = _find_cron_idx(name)
         if idx is None:
-            return False, f"Cron job '{name}' not found"
+            return Result(False, f"Cron job '{name}' not found")
         del _crons[idx]
         _save_crons()
     log.info("Removed cron job: %s", name)
-    return True, f"Removed cron job {name}"
+    return Result(True, f"Removed cron job {name}")
 
 
-def toggle_cron(name: str, enabled: bool) -> tuple[bool, str]:
+def toggle_cron(name: str, enabled: bool) -> Result:
     with _crons_lock:
-        cron = next((c for c in _crons if c["name"] == name), None)
+        cron = _find_cron(name)
         if not cron:
-            return False, f"Cron job '{name}' not found"
+            return Result(False, f"Cron job '{name}' not found")
         cron["enabled"] = enabled
         _save_crons()
     action = "Enabled" if enabled else "Paused"
     log.info("%s cron job: %s", action, name)
-    return True, f"{action} cron job {name}"
+    return Result(True, f"{action} cron job {name}")
 
 
 _running_crons: dict[str, dict] = {}
@@ -195,7 +191,7 @@ def _run_cron_job(cron: dict) -> None:
     except Exception as e:
         log.error("Cron %s failed: %s", name, e)
         with _crons_lock:
-            c = next((c for c in _crons if c["name"] == name), None)
+            c = _find_cron(name)
             if c:
                 c["last_status"] = "error"
                 c["last_error"] = str(e)[:500]
@@ -233,7 +229,7 @@ def _run_cron_script(cron: dict) -> None:
     start = time.time()
 
     with _crons_lock:
-        c = next((c for c in _crons if c["name"] == name), None)
+        c = _find_cron(name)
         if c:
             c["last_status"] = "running"
             c["last_error"] = ""
@@ -282,7 +278,7 @@ def _run_cron_script(cron: dict) -> None:
 
     duration = round(time.time() - start, 1)
     with _crons_lock:
-        c = next((c for c in _crons if c["name"] == name), None)
+        c = _find_cron(name)
         if c:
             c["last_run"] = time.time()
             c["last_status"] = status
@@ -333,14 +329,14 @@ def read_cron_log(path: str) -> Optional[str]:
     return None
 
 
-def kill_cron(name: str) -> tuple[bool, str]:
+def kill_cron(name: str) -> Result:
     with _running_crons_lock:
         state = _running_crons.get(name)
     if not state:
-        return False, f"Cron '{name}' is not running"
+        return Result(False, f"Cron '{name}' is not running")
     proc = state.get("proc")
     if not proc:
-        return False, f"No process for cron '{name}'"
+        return Result(False, f"No process for cron '{name}'")
     try:
         proc.send_signal(signal.SIGTERM)
         try:
@@ -348,9 +344,9 @@ def kill_cron(name: str) -> tuple[bool, str]:
         except subprocess.TimeoutExpired:
             proc.kill()
     except Exception as e:
-        return False, f"Failed to kill: {e}"
+        return Result(False, f"Failed to kill: {e}")
     log.info("Killed cron job: %s (pid=%s)", name, state.get("pid"))
-    return True, f"Killed {name}"
+    return Result(True, f"Killed {name}")
 
 
 def list_crons() -> list[dict]:
@@ -384,7 +380,7 @@ def _run_cron_session(cron: dict) -> None:
     start_session(session_id)
 
     with _crons_lock:
-        c = next((c for c in _crons if c["name"] == name), None)
+        c = _find_cron(name)
         if c:
             c["last_run"] = time.time()
             c["last_status"] = "running"
@@ -395,29 +391,25 @@ def _run_cron_session(cron: dict) -> None:
     log.info("Cron %s started session %s", name, session_id)
 
 
-def _trigger_cron(name: str) -> tuple[bool, str]:
+def _trigger_cron(name: str) -> Result:
     with _crons_lock:
-        cron = next((dict(c) for c in _crons if c["name"] == name), None)
+        c = _find_cron(name)
+        cron = dict(c) if c else None
     if not cron:
-        return False, f"Cron job '{name}' not found"
+        return Result(False, f"Cron job '{name}' not found")
     threading.Thread(
         target=_run_cron_job, args=(cron,),
         daemon=True, name=f"cron-{name}",
     ).start()
-    return True, f"Triggered {name}"
+    return Result(True, f"Triggered {name}")
 
 
 def cron_scheduler() -> None:
-    from .config import _shutting_down
     log.info("Cron scheduler started (%d jobs)", len(_crons))
     now = datetime.datetime.now()
     last_check_minute = now.hour * 60 + now.minute
 
-    while not _shutting_down:
-        time.sleep(10)
-        from .config import _shutting_down as _sd
-        if _sd:
-            return
+    while not cfg._shutdown_event.wait(timeout=10):
         now = datetime.datetime.now()
         current_minute = now.hour * 60 + now.minute
         if current_minute == last_check_minute:

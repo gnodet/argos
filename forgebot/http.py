@@ -11,13 +11,15 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+import forgebot.config as cfg
 from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _ENV_FILE,
     ALL_SIGNALS, SIGNAL_TO_JOB_TYPE, MAX_WORKERS, DEFAULT_MODEL, DEFAULT_MAX_TURNS,
-    POLL_INTERVAL, _COALESCE_WINDOW_S, _PAUSED, _pause_lock,
+    POLL_INTERVAL, _COALESCE_WINDOW_S, _pause_lock,
     FORGEBOT_SKILLS_DIR,
 )
-from .db import _db_lock, _get_db, _repo_to_project, _sse_lock, _sse_subscribers, _sse_publish, get_costs, log
+from .db import _repo_to_project, _sse_lock, _sse_subscribers, _sse_publish, get_costs, log
+from .utils import db_conn
 
 # ---------------------------------------------------------------------------
 # HTTP helpers
@@ -148,8 +150,7 @@ def _reload_ui_file(key: str) -> str | None:
 
 
 def _ui_watcher() -> None:
-    from .config import _shutting_down
-    while not _shutting_down:
+    while not cfg._shutting_down:
         time.sleep(2)
         with _ui_lock:
             for key in _UI_FILES:
@@ -249,8 +250,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/settings":
             with _pause_lock:
-                paused = _PAUSED
-            from .config import _shutting_down
+                paused = cfg._PAUSED
             import os as _os
             _json_resp(self, 200, {
                 "max_workers": MAX_WORKERS,
@@ -258,7 +258,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 "default_max_turns": DEFAULT_MAX_TURNS,
                 "running_workers": queue._running_workers,
                 "paused": paused,
-                "shutting_down": _shutting_down,
+                "shutting_down": cfg._shutting_down,
                 "coalesce_window": _COALESCE_WINDOW_S,
                 "poll_interval": POLL_INTERVAL,
                 "gh_user": _os.environ.get("FORGEBOT_GH_USER", "gnodet"),
@@ -294,8 +294,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 if pr:
                     pr_copy = dict(pr)
                     pr_copy["repo"] = repo
-                    with _db_lock:
-                        conn = _get_db()
+                    with db_conn() as conn:
                         sess = conn.execute(
                             "SELECT id, type, status, cost_usd, started_at, finished_at FROM sessions WHERE repo=? AND pr=? ORDER BY created_at DESC LIMIT 10",
                             (repo, pr_num),
@@ -304,7 +303,6 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                             "SELECT id, type, signal, status, session_id, created_at FROM jobs WHERE repo=? AND pr=? AND status IN ('queued','running')",
                             (repo, pr_num),
                         ).fetchall()
-                        conn.close()
                     pr_copy["sessions"] = [dict(s) for s in sess]
                     pr_copy["pending_jobs"] = [dict(j) for j in pj]
                     _json_resp(self, 200, pr_copy)
@@ -344,10 +342,8 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             watches = signals.list_watches()
             babysit = signals.list_babysit_prs()
             with _pause_lock:
-                paused = _PAUSED
-            with signals._registry_lock:
-                n_listeners = len(signals._listeners)
-                n_prs = len(signals._pr_state)
+                paused = cfg._PAUSED
+            n_listeners, n_prs = signals.get_listener_stats()
             _json_resp(self, 200, {
                 "watches": watches,
                 "babysit_prs": babysit,
@@ -371,27 +367,19 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             ))
 
         elif path == "/api/prompts":
-            with queue._prompts_lock:
-                _json_resp(self, 200, dict(queue._prompts))
+            _json_resp(self, 200, queue.get_prompts())
 
         elif path == "/api/rules":
-            with queue._rules_lock:
-                _json_resp(self, 200, list(queue._rules))
+            _json_resp(self, 200, queue.get_rules())
 
         elif path == "/api/actions":
-            with queue._actions_lock:
-                _json_resp(self, 200, list(queue._actions))
+            _json_resp(self, 200, queue.get_actions())
 
         elif path == "/api/dispatch-rules":
-            with queue._dispatch_rules_lock:
-                _json_resp(self, 200, list(queue._dispatch_rules))
+            _json_resp(self, 200, queue.get_dispatch_rules())
 
         elif path == "/api/project-pause":
-            paused = {}
-            with signals._registry_lock:
-                for lkey, entry in signals._listeners.items():
-                    if entry.get("pr", 0) == 0 and entry.get("paused"):
-                        paused[entry["repo"]] = True
+            paused = {r: True for r in signals.get_paused_repos()}
             _json_resp(self, 200, paused)
 
         elif path == "/api/skills":
@@ -420,8 +408,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                     _json_resp(self, 404, {"error": "file not found"})
 
         elif path == "/api/worktrees":
-            with worktrees._worktrees_lock:
-                project_wts = dict(worktrees._worktrees)
+            project_wts = worktrees.get_project_worktrees()
             managed = worktrees.list_managed_worktrees()
             _json_resp(self, 200, {
                 "projects": project_wts,
@@ -443,27 +430,23 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                             job_ids = [e.get("job_id") for e in data["triaged_issues"].values() if e.get("job_id")]
                             if job_ids:
                                 placeholders = ",".join("?" * len(job_ids))
-                                with _db_lock:
-                                    conn = _get_db()
+                                with db_conn() as conn:
                                     rows = conn.execute(
                                         f"SELECT j.id, j.status, j.session_id, s.cost_usd, s.stop_reason FROM jobs j LEFT JOIN sessions s ON j.session_id = s.id WHERE j.id IN ({placeholders})",
                                         job_ids,
                                     ).fetchall()
-                                    conn.close()
                                 job_info = {r["id"]: dict(r) for r in rows}
                                 session_ids = [r["session_id"] for r in rows if r["session_id"]]
                                 session_prs = {}
                                 if session_ids:
-                                    with _db_lock:
-                                        conn2 = _get_db()
+                                    with db_conn() as conn:
                                         for sid in session_ids:
-                                            sr = conn2.execute(
+                                            sr = conn.execute(
                                                 "SELECT repo, pr FROM sessions WHERE id=? AND pr > 0",
                                                 (sid,),
                                             ).fetchone()
                                             if sr:
                                                 session_prs[sid] = sr
-                                        conn2.close()
                                 for entry in data["triaged_issues"].values():
                                     jid = entry.get("job_id")
                                     if jid and jid in job_info:
@@ -507,8 +490,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             _sse_resp(self, "__all__")
 
         elif path == "/api/models":
-            with queue._models_lock:
-                _json_resp(self, 200, list(queue._models))
+            _json_resp(self, 200, queue.get_models())
 
         elif path == "/api/env":
             _json_resp(self, 200, {
@@ -615,7 +597,6 @@ class ForgebotHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         from . import signals, sessions, queue, crons, github, worktrees
         from .webhooks import set_repo_secret
-        import forgebot.config as cfg
 
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
@@ -906,30 +887,24 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if body is None or not isinstance(body, dict):
                 _json_resp(self, 400, {"error": "body must be a JSON object"})
                 return
-            with queue._prompts_lock:
-                queue._prompts.update(body)
-                queue._save_prompts()
-            _json_resp(self, 200, {"ok": True, "prompts": len(queue._prompts)})
+            count = queue.update_prompts(body)
+            _json_resp(self, 200, {"ok": True, "prompts": count})
 
         elif path == "/api/rules":
             body = _read_body(self)
             if body is None or not isinstance(body, list):
                 _json_resp(self, 400, {"error": "body must be a JSON array of rules"})
                 return
-            with queue._rules_lock:
-                queue._rules[:] = body
-                queue._save_rules()
-            _json_resp(self, 200, {"ok": True, "rules": len(queue._rules)})
+            queue.set_rules(body)
+            _json_resp(self, 200, {"ok": True, "rules": len(body)})
 
         elif path == "/api/actions":
             body = _read_body(self)
             if body is None or not isinstance(body, list):
                 _json_resp(self, 400, {"error": "body must be a JSON array of actions"})
                 return
-            with queue._actions_lock:
-                queue._actions[:] = body
-                queue._save_actions()
-            _json_resp(self, 200, {"ok": True, "actions": len(queue._actions)})
+            queue.set_actions(body)
+            _json_resp(self, 200, {"ok": True, "actions": len(body)})
 
         elif path == "/api/dispatch-rules":
             body = _read_body(self)
@@ -939,10 +914,8 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             for rule in body:
                 if not rule.get("id"):
                     rule["id"] = f"rule-{uuid.uuid4().hex[:8]}"
-            with queue._dispatch_rules_lock:
-                queue._dispatch_rules[:] = body
-                queue._save_dispatch_rules()
-            _json_resp(self, 200, {"ok": True, "rules": len(queue._dispatch_rules)})
+            queue.set_dispatch_rules(body)
+            _json_resp(self, 200, {"ok": True, "rules": len(body)})
 
         elif path == "/api/project-pause":
             _json_resp(self, 410, {"error": "use /api/watch/pause and /api/watch/resume"})
@@ -994,9 +967,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if body is None or not isinstance(body, dict):
                 _json_resp(self, 400, {"error": "body must be a JSON object"})
                 return
-            with worktrees._worktrees_lock:
-                worktrees._worktrees.update(body)
-                worktrees._save_worktrees()
+            worktrees.update_project_worktrees(body)
             _json_resp(self, 200, {"ok": True})
 
         elif path == "/api/worktrees/remove":
@@ -1008,13 +979,11 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if not wt_id:
                 _json_resp(self, 400, {"error": "id required"})
                 return
-            with _db_lock:
-                conn = _get_db()
+            with db_conn() as conn:
                 row = conn.execute(
                     "SELECT id, path, main_worktree FROM managed_worktrees WHERE id=?",
                     (wt_id,),
                 ).fetchone()
-                conn.close()
             if not row:
                 _json_resp(self, 404, {"error": "worktree not found"})
                 return
@@ -1158,23 +1127,18 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if not job_id:
                 _json_resp(self, 400, {"error": "job_id is required"})
                 return
-            with _db_lock:
-                conn = _get_db()
+            with db_conn(commit=True) as conn:
                 row = conn.execute("SELECT status, session_id FROM jobs WHERE id=?", (job_id,)).fetchone()
                 if not row:
-                    conn.close()
                     _json_resp(self, 404, {"error": f"Job #{job_id} not found"})
                     return
                 if row["status"] not in ("queued", "running"):
-                    conn.close()
                     _json_resp(self, 400, {"error": f"Job #{job_id} is {row['status']}, cannot cancel"})
                     return
                 conn.execute(
                     "UPDATE jobs SET status='cancelled', finished_at=? WHERE id=?",
                     (time.time(), job_id),
                 )
-                conn.commit()
-                conn.close()
             if row["status"] == "running" and row["session_id"]:
                 sessions.kill_session(row["session_id"])
             log.info("Job #%d cancelled", job_id)
@@ -1376,9 +1340,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if body is None or not isinstance(body, list):
                 _json_resp(self, 400, {"error": "body must be a JSON array"})
                 return
-            with queue._models_lock:
-                queue._models[:] = body
-                queue._save_models()
+            queue.set_models(body)
             _json_resp(self, 200, {"ok": True})
 
         elif path == "/api/models/test":

@@ -12,7 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .config import SCRIPTS_DIR
-from .db import _db_lock, _get_db, _sse_publish, log
+from .db import _sse_publish, log
+from .utils import load_json, save_json, db_conn
 
 # ---------------------------------------------------------------------------
 # Projects configuration
@@ -33,26 +34,12 @@ _projects: list[dict] = []
 
 def _load_projects() -> None:
     global _projects
-    if _PROJECTS_FILE.exists():
-        try:
-            with open(_PROJECTS_FILE) as f:
-                _projects = json.load(f)
-            log.info("Loaded %d projects", len(_projects))
-        except Exception as e:
-            log.warning("Failed to load projects: %s — using defaults", e)
-            _projects = list(_DEFAULT_PROJECTS)
-    else:
-        _projects = list(_DEFAULT_PROJECTS)
+    _projects = load_json(_PROJECTS_FILE, list(_DEFAULT_PROJECTS))
+    log.info("Loaded %d projects", len(_projects))
 
 
 def _save_projects() -> None:
-    try:
-        tmp = _PROJECTS_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_projects, f, indent=2)
-        tmp.replace(_PROJECTS_FILE)
-    except Exception as e:
-        log.error("Failed to save projects: %s", e)
+    save_json(_PROJECTS_FILE, _projects)
 
 
 # ---------------------------------------------------------------------------
@@ -191,31 +178,20 @@ _PR_CACHE_FILE = SCRIPTS_DIR / "forgebot-pr-cache.json"
 
 
 def _save_pr_cache() -> None:
-    try:
-        with _pr_cache_lock:
-            snapshot = {repo: {"data": c["data"], "etag": c.get("etag"), "ts": c["ts"]}
-                        for repo, c in _pr_cache.items()}
-        tmp = _PR_CACHE_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(snapshot, f, separators=(",", ":"))
-        tmp.replace(_PR_CACHE_FILE)
-    except Exception as e:
-        log.warning("Failed to save PR cache: %s", e)
+    with _pr_cache_lock:
+        snapshot = {repo: {"data": c["data"], "etag": c.get("etag"), "ts": c["ts"]}
+                    for repo, c in _pr_cache.items()}
+    save_json(_PR_CACHE_FILE, snapshot, indent=None, separators=(",", ":"))
 
 
 def _load_pr_cache() -> None:
     global _pr_cache
-    if not _PR_CACHE_FILE.exists():
-        return
-    try:
-        with open(_PR_CACHE_FILE) as f:
-            data = json.load(f)
+    data = load_json(_PR_CACHE_FILE)
+    if data:
         with _pr_cache_lock:
             _pr_cache = data
         total = sum(len(c.get("data", [])) for c in data.values())
         log.info("Loaded PR cache: %d repos, %d PRs", len(data), total)
-    except Exception as e:
-        log.warning("Failed to load PR cache: %s", e)
 
 
 def fetch_prs(repo: str, force: bool = False) -> list[dict]:
@@ -487,23 +463,19 @@ def get_all_projects_data() -> list[dict]:
         projects = list(_projects)
 
     active_sessions = {}
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             "SELECT id, repo, pr, type, status, cost_usd, started_at FROM sessions WHERE status IN ('running','pending')"
         ).fetchall()
-        conn.close()
     for r in rows:
         key = f"{r['repo']}#{r['pr']}"
         active_sessions[key] = dict(r)
 
     pending_jobs: dict[str, dict] = {}
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         job_rows = conn.execute(
             "SELECT id, type, repo, pr, signal, status, session_id, created_at FROM jobs WHERE status IN ('queued','running') AND pr > 0"
         ).fetchall()
-        conn.close()
     for r in job_rows:
         key = f"{r['repo']}#{r['pr']}"
         pending_jobs.setdefault(key, []).append(dict(r))
@@ -557,9 +529,33 @@ query($owner: String!, $name: String!, $cursor: String, $states: [IssueState!]) 
 }
 """
 
-_issues_cache: dict[str, dict] = {}  # repo -> {data, ts}
+_issues_cache: dict[str, dict] = {}
 _issues_cache_lock = threading.Lock()
-_ISSUES_CACHE_TTL = 120  # seconds
+_ISSUES_CACHE_TTL = 120
+
+
+def _extract_labels(node: dict) -> tuple[list[str], dict[str, str]]:
+    label_nodes = node.get("labels", {}).get("nodes", [])
+    names = [n["name"] for n in label_nodes]
+    colors = {n["name"]: n["color"] for n in label_nodes}
+    return names, colors
+
+
+def _transform_issue_node(issue: dict) -> dict:
+    labels, label_colors = _extract_labels(issue)
+    return {
+        "number": issue["number"],
+        "title": issue["title"],
+        "url": issue["url"],
+        "state": issue["state"],
+        "created_at": issue["createdAt"],
+        "updated_at": issue["updatedAt"],
+        "author": (issue.get("author") or {}).get("login", ""),
+        "labels": labels,
+        "label_colors": label_colors,
+        "comments": issue.get("comments", {}).get("totalCount", 0),
+        "body": (issue.get("body") or "")[:500],
+    }
 
 
 def fetch_issues(repo: str, states: list[str] = None, label: str = "",
@@ -589,25 +585,10 @@ def fetch_issues(repo: str, states: list[str] = None, label: str = "",
             page_info = issues_data.get("pageInfo", {})
 
             for issue in nodes:
-                labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
-                if label and label not in labels:
+                item = _transform_issue_node(issue)
+                if label and label not in item["labels"]:
                     continue
-                all_issues.append({
-                    "number": issue["number"],
-                    "title": issue["title"],
-                    "url": issue["url"],
-                    "state": issue["state"],
-                    "created_at": issue["createdAt"],
-                    "updated_at": issue["updatedAt"],
-                    "author": issue.get("author", {}).get("login", ""),
-                    "labels": labels,
-                    "label_colors": {
-                        n["name"]: n["color"]
-                        for n in issue.get("labels", {}).get("nodes", [])
-                    },
-                    "comments": issue.get("comments", {}).get("totalCount", 0),
-                    "body": (issue.get("body") or "")[:500],
-                })
+                all_issues.append(item)
                 if len(all_issues) >= limit:
                     break
 
@@ -772,25 +753,10 @@ def _fetch_issue_items_page(
         next_gh_cursor = page_info.get("endCursor") if has_more else None
 
         for issue in nodes:
-            labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
-            if label and label not in labels:
+            item = _transform_issue_node(issue)
+            if label and label not in item["labels"]:
                 continue
-            items.append({
-                "number": issue["number"],
-                "title": issue["title"],
-                "url": issue["url"],
-                "state": issue["state"],
-                "created_at": issue["createdAt"],
-                "updated_at": issue["updatedAt"],
-                "author": issue.get("author", {}).get("login", ""),
-                "labels": labels,
-                "label_colors": {
-                    n["name"]: n["color"]
-                    for n in issue.get("labels", {}).get("nodes", [])
-                },
-                "comments": issue.get("comments", {}).get("totalCount", 0),
-                "body": (issue.get("body") or "")[:500],
-            })
+            items.append(item)
     except Exception as e:
         log.warning("fetch_issue_items_page %s: %s", repo, e)
 
@@ -846,11 +812,7 @@ def fetch_issue_detail(repo: str, number: int) -> dict | None:
         issue = data.get("repository", {}).get("issue")
         if not issue:
             return None
-        labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
-        label_colors = {
-            n["name"]: n["color"]
-            for n in issue.get("labels", {}).get("nodes", [])
-        }
+        labels, label_colors = _extract_labels(issue)
         comments_nodes = issue.get("comments", {}).get("nodes", [])
         comments = [
             {
@@ -926,8 +888,7 @@ def fetch_ref_tooltip(repo: str, number: int) -> dict | None:
         issue_node = repo_data.get("issue")
 
         if pr_node:
-            labels = [n["name"] for n in pr_node.get("labels", {}).get("nodes", [])]
-            label_colors = {n["name"]: n["color"] for n in pr_node.get("labels", {}).get("nodes", [])}
+            labels, label_colors = _extract_labels(pr_node)
             result = {
                 "type": "pr",
                 "number": pr_node["number"],
@@ -944,8 +905,7 @@ def fetch_ref_tooltip(repo: str, number: int) -> dict | None:
                 "comments": (pr_node.get("comments") or {}).get("totalCount", 0),
             }
         elif issue_node:
-            labels = [n["name"] for n in issue_node.get("labels", {}).get("nodes", [])]
-            label_colors = {n["name"]: n["color"] for n in issue_node.get("labels", {}).get("nodes", [])}
+            labels, label_colors = _extract_labels(issue_node)
             body = (issue_node.get("body") or "")
             body_preview = body[:300] + ("…" if len(body) > 300 else "")
             result = {

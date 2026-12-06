@@ -7,15 +7,16 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional
 
+import forgebot.config as cfg
 from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _JIRA_PROJECT_REPO,
     BOT_USER, DEFAULT_MODEL, DEFAULT_MAX_TURNS,
     PRIORITY_BABYSIT, PRIORITY_MAP, SIGNAL_TO_JOB_TYPE,
-    MAX_WORKERS, _pause_lock, _PAUSED, _build_session_env,
+    MAX_WORKERS, _pause_lock, _build_session_env,
 )
-from .db import _db_lock, _get_db, _pid_alive, _repo_to_project, _sse_publish, log
+from .db import _pid_alive, _repo_to_project, _sse_publish, log
+from .utils import load_json, save_json, db_conn
 
 # ---------------------------------------------------------------------------
 # Model / max-turns rules
@@ -40,25 +41,12 @@ _rules: list[dict] = []
 
 def _load_rules() -> None:
     global _rules
-    if _RULES_FILE.exists():
-        try:
-            with open(_RULES_FILE) as f:
-                _rules = json.load(f)
-            log.info("Loaded %d model/turns rules", len(_rules))
-            return
-        except Exception as e:
-            log.warning("Failed to load rules: %s — using defaults", e)
-    _rules = list(_DEFAULT_RULES)
+    _rules = load_json(_RULES_FILE, list(_DEFAULT_RULES))
+    log.info("Loaded %d model/turns rules", len(_rules))
 
 
 def _save_rules() -> None:
-    try:
-        tmp = _RULES_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_rules, f, indent=2)
-        tmp.replace(_RULES_FILE)
-    except Exception as e:
-        log.error("Failed to save rules: %s", e)
+    save_json(_RULES_FILE, _rules)
 
 
 def _match_glob(pattern: str, value: str) -> bool:
@@ -146,25 +134,12 @@ _actions: list[dict] = []
 
 def _load_actions() -> None:
     global _actions
-    if _ACTIONS_FILE.exists():
-        try:
-            with open(_ACTIONS_FILE) as f:
-                _actions = json.load(f)
-            log.info("Loaded %d action definitions", len(_actions))
-            return
-        except Exception as e:
-            log.warning("Failed to load actions: %s — using defaults", e)
-    _actions = [dict(a) for a in _DEFAULT_ACTIONS]
+    _actions = load_json(_ACTIONS_FILE, lambda: [dict(a) for a in _DEFAULT_ACTIONS])
+    log.info("Loaded %d action definitions", len(_actions))
 
 
 def _save_actions() -> None:
-    try:
-        tmp = _ACTIONS_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_actions, f, indent=2)
-        tmp.replace(_ACTIONS_FILE)
-    except Exception as e:
-        log.error("Failed to save actions: %s", e)
+    save_json(_ACTIONS_FILE, _actions)
 
 
 def _get_action(action_id: str) -> dict | None:
@@ -188,25 +163,12 @@ _project_paused: dict[str, bool] = {}
 
 def _load_dispatch_rules() -> None:
     global _dispatch_rules
-    if _DISPATCH_RULES_FILE.exists():
-        try:
-            with open(_DISPATCH_RULES_FILE) as f:
-                _dispatch_rules = json.load(f)
-            log.info("Loaded %d dispatch rules", len(_dispatch_rules))
-            return
-        except Exception as e:
-            log.error("Failed to load dispatch rules: %s", e)
-    _dispatch_rules = []
+    _dispatch_rules = load_json(_DISPATCH_RULES_FILE, [])
+    log.info("Loaded %d dispatch rules", len(_dispatch_rules))
 
 
 def _save_dispatch_rules() -> None:
-    try:
-        tmp = _DISPATCH_RULES_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_dispatch_rules, f, indent=2)
-        tmp.replace(_DISPATCH_RULES_FILE)
-    except Exception as e:
-        log.error("Failed to save dispatch rules: %s", e)
+    save_json(_DISPATCH_RULES_FILE, _dispatch_rules)
 
 
 def _repo_to_project_name(repo: str) -> str:
@@ -319,9 +281,7 @@ def _should_dispatch_rule(rule: dict, repo: str, pr_num: int, pr_data: dict) -> 
                 if last_bot.get("commit_sha", "").startswith(head_sha) or head_sha.startswith(last_bot.get("commit_sha", "~")):
                     return False, f"bot already reviewed this commit ({head_sha[:8]})"
 
-    with _db_lock:
-        conn = _get_db()
-
+    with db_conn() as conn:
         if cooldown_hours > 0:
             cutoff = time.time() - cooldown_hours * 3600
             row = conn.execute(
@@ -329,7 +289,6 @@ def _should_dispatch_rule(rule: dict, repo: str, pr_num: int, pr_data: dict) -> 
                 (repo, pr_num, action),
             ).fetchone()
             if row and row["latest"] and row["latest"] > cutoff:
-                conn.close()
                 return False, f"cooldown ({cooldown_hours}h, last {int((time.time() - row['latest']) / 60)}m ago)"
 
         if dedup_field:
@@ -343,12 +302,9 @@ def _should_dispatch_rule(rule: dict, repo: str, pr_num: int, pr_data: dict) -> 
                     try:
                         last_meta = json.loads(row["meta"])
                         if last_meta.get(dedup_field) == current_value:
-                            conn.close()
                             return False, f"dedup ({dedup_field}={current_value[:8]})"
                     except (json.JSONDecodeError, TypeError):
                         pass
-
-        conn.close()
 
     return True, ""
 
@@ -362,7 +318,7 @@ def _dispatch_by_rules(repo: str, pr_num: int, signals: list[str]) -> None:
         return
 
     with _pause_lock:
-        if _PAUSED:
+        if cfg._PAUSED:
             return
 
     pr_data = _get_pr_data(repo, pr_num)
@@ -579,30 +535,73 @@ _models: list[dict] = []
 
 def _load_models() -> None:
     global _models
-    if _MODELS_FILE.exists():
-        try:
-            with open(_MODELS_FILE) as f:
-                _models = json.load(f)
-            log.info("Loaded %d models", len(_models))
-            return
-        except Exception as e:
-            log.warning("Failed to load models: %s", e)
-    _models = list(_DEFAULT_MODELS)
+    _models = load_json(_MODELS_FILE, list(_DEFAULT_MODELS))
+    log.info("Loaded %d models", len(_models))
 
 
 def _save_models() -> None:
-    try:
-        tmp = _MODELS_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_models, f, indent=2)
-        tmp.replace(_MODELS_FILE)
-    except Exception as e:
-        log.error("Failed to save models: %s", e)
+    save_json(_MODELS_FILE, _models)
 
 
 def get_enabled_models() -> list[dict]:
     with _models_lock:
         return [m for m in _models if m.get("enabled", True)]
+
+
+def get_rules() -> list[dict]:
+    with _rules_lock:
+        return list(_rules)
+
+
+def set_rules(data: list[dict]) -> None:
+    with _rules_lock:
+        _rules[:] = data
+        _save_rules()
+
+
+def get_actions() -> list[dict]:
+    with _actions_lock:
+        return list(_actions)
+
+
+def set_actions(data: list[dict]) -> None:
+    with _actions_lock:
+        _actions[:] = data
+        _save_actions()
+
+
+def get_dispatch_rules() -> list[dict]:
+    with _dispatch_rules_lock:
+        return list(_dispatch_rules)
+
+
+def set_dispatch_rules(data: list[dict]) -> None:
+    with _dispatch_rules_lock:
+        _dispatch_rules[:] = data
+        _save_dispatch_rules()
+
+
+def get_prompts() -> dict[str, str]:
+    with _prompts_lock:
+        return dict(_prompts)
+
+
+def update_prompts(data: dict) -> int:
+    with _prompts_lock:
+        _prompts.update(data)
+        _save_prompts()
+        return len(_prompts)
+
+
+def get_models() -> list[dict]:
+    with _models_lock:
+        return list(_models)
+
+
+def set_models(data: list[dict]) -> None:
+    with _models_lock:
+        _models[:] = data
+        _save_models()
 
 
 def test_model(model_id: str) -> dict:
@@ -665,8 +664,7 @@ def enqueue_job(
                 meta = {}
             meta["head_sha"] = pr_data.get("head_sha", "")
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         cur = conn.execute(
             """INSERT INTO jobs
                (type, priority, repo, project, pr, branch, worktree,
@@ -676,8 +674,6 @@ def enqueue_job(
              signal_name, prompt, now, json.dumps(meta or {})),
         )
         job_id = cur.lastrowid
-        conn.commit()
-        conn.close()
 
     log.info("Job enqueued: #%d [%s] %s#%s (priority=%d)", job_id, job_type, repo, pr, priority)
     _sse_publish("__all__", "notification", {
@@ -799,25 +795,12 @@ _prompts: dict[str, str] = {}
 
 def _load_prompts() -> None:
     global _prompts
-    if _PROMPTS_FILE.exists():
-        try:
-            with open(_PROMPTS_FILE) as f:
-                _prompts = json.load(f)
-            log.info("Loaded %d prompt templates", len(_prompts))
-            return
-        except Exception as e:
-            log.warning("Failed to load prompts: %s — using defaults", e)
-    _prompts = dict(_DEFAULT_PROMPTS)
+    _prompts = load_json(_PROMPTS_FILE, dict(_DEFAULT_PROMPTS))
+    log.info("Loaded %d prompt templates", len(_prompts))
 
 
 def _save_prompts() -> None:
-    try:
-        tmp = _PROMPTS_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_prompts, f, indent=2)
-        tmp.replace(_PROMPTS_FILE)
-    except Exception as e:
-        log.error("Failed to save prompts: %s", e)
+    save_json(_PROMPTS_FILE, _prompts)
 
 
 def _get_system_prompt(project: str = "", job_type: str = "") -> str:
@@ -922,24 +905,19 @@ def _build_prompt(job_type: str, repo: str, pr: int, branch: str,
 def _try_dispatch_next_job() -> None:
     global _running_workers
     from .config import MAX_WORKERS
-    from .signals import _listeners, _registry_lock
+    from .signals import get_paused_repos
 
     with _pause_lock:
-        if _PAUSED:
+        if cfg._PAUSED:
             return
 
-    paused_keys = set()
-    with _registry_lock:
-        for lkey, entry in _listeners.items():
-            if entry.get("pr", 0) == 0 and entry.get("paused"):
-                paused_keys.add(entry["repo"])
+    paused_keys = get_paused_repos()
 
     with _worker_lock:
         if _running_workers >= MAX_WORKERS:
             return
 
-        with _db_lock:
-            conn = _get_db()
+        with db_conn(commit=True) as conn:
             if paused_keys:
                 placeholders = ",".join("?" for _ in paused_keys)
                 row = conn.execute(
@@ -955,7 +933,6 @@ def _try_dispatch_next_job() -> None:
                 ).fetchone()
 
             if not row:
-                conn.close()
                 return
 
             job = dict(row)
@@ -963,8 +940,6 @@ def _try_dispatch_next_job() -> None:
                 "UPDATE jobs SET status='running', started_at=? WHERE id=?",
                 (time.time(), job["id"]),
             )
-            conn.commit()
-            conn.close()
 
         _running_workers += 1
 
@@ -985,11 +960,8 @@ def _try_dispatch_next_job() -> None:
         job_id=job["id"],
     )
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute("UPDATE jobs SET session_id=? WHERE id=?", (session_id, job["id"]))
-        conn.commit()
-        conn.close()
 
     start_session(session_id)
 
@@ -1003,12 +975,10 @@ def _on_session_finished() -> None:
 
 def _reconcile_workers() -> None:
     global _running_workers
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         actual = conn.execute(
             "SELECT COUNT(*) FROM jobs WHERE status='running'"
         ).fetchone()[0]
-        conn.close()
     with _worker_lock:
         if _running_workers != actual:
             log.warning("Worker count drift: counter=%d, actual running jobs=%d — correcting",
@@ -1017,12 +987,9 @@ def _reconcile_workers() -> None:
 
 
 def _session_reaper() -> None:
-    from .config import _shutting_down
     from .sessions import _active_sessions, _sessions_lock, _finish_session
 
-    while not _shutting_down:
-        time.sleep(30)
-
+    while not cfg._shutdown_event.wait(timeout=30):
         with _sessions_lock:
             snapshot = {k: v for k, v in _active_sessions.items()}
         for sid, state in snapshot.items():
@@ -1045,12 +1012,10 @@ def _session_reaper() -> None:
 
         with _sessions_lock:
             active_ids = set(_active_sessions.keys())
-        with _db_lock:
-            conn = _get_db()
+        with db_conn() as conn:
             db_running = conn.execute(
                 "SELECT id, pid, job_id, started_at FROM sessions WHERE status = 'running'"
             ).fetchall()
-            conn.close()
         now = time.time()
         for row in db_running:
             sid = row["id"]
@@ -1064,8 +1029,7 @@ def _session_reaper() -> None:
                 continue
             log.warning("Reaper: DB session %s (pid=%s) is dead but still marked running — cleaning up",
                         sid[:8], pid)
-            with _db_lock:
-                conn = _get_db()
+            with db_conn(commit=True) as conn:
                 conn.execute(
                     "UPDATE sessions SET status='killed', finished_at=?, "
                     "error='reaped — process not found' WHERE id=? AND status='running'",
@@ -1076,8 +1040,6 @@ def _session_reaper() -> None:
                         "UPDATE jobs SET status='error', finished_at=? WHERE id=? AND status='running'",
                         (now, row["job_id"]),
                     )
-                conn.commit()
-                conn.close()
             _on_session_finished()
 
         _reconcile_workers()
@@ -1089,8 +1051,7 @@ def list_jobs(limit: int = 50, offset: int = 0, status: str = "") -> dict:
     if status:
         where = "WHERE status = ?"
         params.append(status)
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         total = conn.execute(
             f"SELECT COUNT(*) FROM jobs {where}", params,
         ).fetchone()[0]
@@ -1116,13 +1077,11 @@ def list_jobs(limit: int = 50, offset: int = 0, status: str = "") -> dict:
                     except (json.JSONDecodeError, KeyError):
                         d["last_message"] = ""
             items.append(d)
-        conn.close()
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 def get_queue_stats() -> dict:
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         queued = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
         running = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
         done_today = conn.execute(
@@ -1143,7 +1102,6 @@ def get_queue_stats() -> dict:
             """SELECT priority, COUNT(*) as count FROM jobs
                WHERE status='queued' GROUP BY priority ORDER BY priority"""
         ).fetchall()
-        conn.close()
     return {
         "queued": queued,
         "running": running,

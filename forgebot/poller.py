@@ -6,7 +6,8 @@ from typing import Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .config import BOT_USER, POLL_INTERVAL, _pause_lock, _PAUSED
+import forgebot.config as cfg
+from .config import BOT_USER, POLL_INTERVAL, _pause_lock
 from .db import log
 from .github import _gh_token
 from .signals import (
@@ -181,17 +182,13 @@ def _poll_pr(prkey: str, state: dict) -> list[str]:
 
 
 def poller_loop() -> None:
-    from .config import _shutting_down
     log.info("Poller started (interval=%ds)", POLL_INTERVAL)
     _repo_disc: dict[str, dict] = {}
     DISCOVERY_INTERVAL = 120
 
-    while not _shutting_down:
-        from .config import _PAUSED, _pause_lock, _shutting_down as _sd
-        if _sd:
-            break
+    while not cfg._shutting_down:
         with _pause_lock:
-            paused = _PAUSED
+            paused = cfg._PAUSED
         if paused:
             log.debug("Poller paused — sleeping 5s")
             time.sleep(5)

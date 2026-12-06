@@ -9,8 +9,10 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import forgebot.config as cfg
 from .config import SCRIPTS_DIR, FORGEBOT_CONFIG_DIR, FORGEBOT_SKILLS_DIR, _MANAGED_WT_BASE
-from .db import _db_lock, _get_db, _repo_to_project, log
+from .db import _repo_to_project, log
+from .utils import load_json, save_json, db_conn
 
 # ---------------------------------------------------------------------------
 # Project worktree paths
@@ -18,30 +20,17 @@ from .db import _db_lock, _get_db, _repo_to_project, log
 
 _WORKTREES_FILE = SCRIPTS_DIR / "forgebot-worktrees.json"
 _worktrees_lock = threading.Lock()
-_worktrees: dict[str, str] = {}  # project name → worktree path
+_worktrees: dict[str, str] = {}
 
 
 def _load_worktrees() -> None:
     global _worktrees
-    if _WORKTREES_FILE.exists():
-        try:
-            with open(_WORKTREES_FILE) as f:
-                _worktrees = json.load(f)
-            log.info("Loaded %d worktree paths", len(_worktrees))
-            return
-        except Exception as e:
-            log.warning("Failed to load worktrees: %s", e)
-    _worktrees = {}
+    _worktrees = load_json(_WORKTREES_FILE, {})
+    log.info("Loaded %d worktree paths", len(_worktrees))
 
 
 def _save_worktrees() -> None:
-    try:
-        tmp = _WORKTREES_FILE.with_suffix(".tmp")
-        with open(tmp, "w") as f:
-            json.dump(_worktrees, f, indent=2)
-        tmp.replace(_WORKTREES_FILE)
-    except Exception as e:
-        log.error("Failed to save worktrees: %s", e)
+    save_json(_WORKTREES_FILE, _worktrees)
 
 
 def _get_worktree(project: str) -> Optional[str]:
@@ -50,6 +39,17 @@ def _get_worktree(project: str) -> Optional[str]:
     if wt and Path(wt).is_dir():
         return wt
     return None
+
+
+def get_project_worktrees() -> dict[str, str]:
+    with _worktrees_lock:
+        return dict(_worktrees)
+
+
+def update_project_worktrees(data: dict) -> None:
+    with _worktrees_lock:
+        _worktrees.update(data)
+        _save_worktrees()
 
 
 def _discover_worktree(repo: str) -> Optional[str]:
@@ -72,8 +72,7 @@ def _discover_worktree(repo: str) -> Optional[str]:
 
 def _find_managed_worktree(project: str, pr: int = 0, branch: str = "") -> Optional[str]:
     """Find an existing managed worktree for a (project, pr) or (project, branch)."""
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         if pr:
             row = conn.execute(
                 "SELECT path FROM managed_worktrees WHERE project=? AND pr=? AND status='active'",
@@ -86,7 +85,6 @@ def _find_managed_worktree(project: str, pr: int = 0, branch: str = "") -> Optio
             ).fetchone()
         else:
             row = None
-        conn.close()
     if row and Path(row["path"]).is_dir():
         return row["path"]
     return None
@@ -103,14 +101,11 @@ def _create_managed_worktree(
     wt_dir = _MANAGED_WT_BASE / project / slug
     if wt_dir.is_dir():
         now = time.time()
-        with _db_lock:
-            conn = _get_db()
+        with db_conn(commit=True) as conn:
             conn.execute(
                 "UPDATE managed_worktrees SET last_used_at=?, status='active' WHERE path=?",
                 (now, str(wt_dir)),
             )
-            conn.commit()
-            conn.close()
         log.info("Reusing existing worktree %s", wt_dir)
         return str(wt_dir)
 
@@ -165,16 +160,13 @@ def _create_managed_worktree(
         return None
 
     now = time.time()
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute(
             """INSERT OR REPLACE INTO managed_worktrees
                (project, repo, pr, branch, path, main_worktree, created_at, last_used_at, status)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')""",
             (project, repo, pr, branch, str(wt_dir), main_worktree, now, now),
         )
-        conn.commit()
-        conn.close()
 
     log.info("Created managed worktree: %s → %s", slug, wt_dir)
     return str(wt_dir)
@@ -202,14 +194,11 @@ def _ensure_session_worktree(session: dict, main_worktree: str) -> Optional[str]
     existing = _find_managed_worktree(project, pr=pr, branch=branch)
     if existing:
         now = time.time()
-        with _db_lock:
-            conn = _get_db()
+        with db_conn(commit=True) as conn:
             conn.execute(
                 "UPDATE managed_worktrees SET last_used_at=? WHERE path=?",
                 (now, existing),
             )
-            conn.commit()
-            conn.close()
         log.info("Session %s reusing worktree %s", session.get("id", "?"), existing)
         return existing
 
@@ -236,11 +225,8 @@ def _remove_managed_worktree(wt_id: int, path: str, main_wt: str) -> bool:
             cwd=main_wt, capture_output=True, timeout=30,
         )
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute("DELETE FROM managed_worktrees WHERE id=?", (wt_id,))
-        conn.commit()
-        conn.close()
 
     local_ref = f"forgebot/{Path(path).name}"
     subprocess.run(
@@ -255,13 +241,11 @@ def _remove_managed_worktree(wt_id: int, path: str, main_wt: str) -> bool:
 def _cleanup_pr_worktrees(repo: str, pr: int) -> int:
     """Remove managed worktrees for a merged/closed PR."""
     project = _repo_to_project(repo)
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             "SELECT id, path, main_worktree FROM managed_worktrees WHERE project=? AND pr=? AND status='active'",
             (project, pr),
         ).fetchall()
-        conn.close()
     removed = 0
     for row in rows:
         if _remove_managed_worktree(row["id"], row["path"], row["main_worktree"]):
@@ -273,12 +257,10 @@ def _cleanup_pr_worktrees(repo: str, pr: int) -> int:
 
 def list_managed_worktrees() -> list[dict]:
     """List all managed worktrees."""
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM managed_worktrees ORDER BY last_used_at DESC"
         ).fetchall()
-        conn.close()
     result = []
     for row in rows:
         entry = dict(row)
@@ -290,12 +272,10 @@ def list_managed_worktrees() -> list[dict]:
 def _cleanup_stale_worktrees(max_age_hours: float = 0) -> int:
     """Remove worktrees whose PRs are merged/closed, or older than max_age_hours."""
     from .github import _get_pr_data
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM managed_worktrees WHERE status='active'"
         ).fetchall()
-        conn.close()
 
     removed = 0
     cutoff = time.time() - max_age_hours * 3600 if max_age_hours > 0 else 0
@@ -323,9 +303,9 @@ _WT_CLEANUP_INTERVAL = 24 * 3600
 def _worktree_cleanup_loop() -> None:
     """Background thread: periodic cleanup of managed worktrees."""
     global _last_worktree_cleanup, _last_worktree_cleanup_removed
-    from .config import _shutting_down
-    time.sleep(60)
-    while not _shutting_down:
+    if cfg._shutdown_event.wait(timeout=60):
+        return
+    while not cfg._shutting_down:
         try:
             removed = _cleanup_stale_worktrees()
             _last_worktree_cleanup = time.time()
@@ -334,11 +314,8 @@ def _worktree_cleanup_loop() -> None:
                 log.info("Periodic worktree cleanup: removed %d", removed)
         except Exception as e:
             log.error("Worktree cleanup error: %s", e)
-        for _ in range(_WT_CLEANUP_INTERVAL):
-            from .config import _shutting_down as _sd
-            if _sd:
-                return
-            time.sleep(1)
+        if cfg._shutdown_event.wait(timeout=_WT_CLEANUP_INTERVAL):
+            return
 
 
 # ---------------------------------------------------------------------------

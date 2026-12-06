@@ -178,46 +178,46 @@ def _cleanup_orphaned_sessions() -> None:
     and re-queue their parent jobs."""
     with _db_lock:
         conn = _get_db()
-        rows = conn.execute(
-            "SELECT id, pid, job_id FROM sessions WHERE status = 'running'"
-        ).fetchall()
-        cleaned = 0
-        requeued_jobs = []
-        for row in rows:
-            pid = row["pid"]
-            if pid and not _pid_alive(pid):
+        try:
+            rows = conn.execute(
+                "SELECT id, pid, job_id FROM sessions WHERE status = 'running'"
+            ).fetchall()
+            cleaned = 0
+            requeued_jobs = []
+            for row in rows:
+                pid = row["pid"]
+                if pid and not _pid_alive(pid):
+                    conn.execute(
+                        "UPDATE sessions SET status='killed', finished_at=?, "
+                        "error='orphaned — process not found on startup' WHERE id=?",
+                        (time.time(), row["id"]),
+                    )
+                    cleaned += 1
+                    log.warning("Orphaned session %s (pid=%s) marked as killed", row["id"], pid)
+                    if row["job_id"]:
+                        requeued_jobs.append(row["job_id"])
+
+            for job_id in requeued_jobs:
                 conn.execute(
-                    "UPDATE sessions SET status='killed', finished_at=?, "
-                    "error='orphaned — process not found on startup' WHERE id=?",
-                    (time.time(), row["id"]),
+                    "UPDATE jobs SET status='queued', session_id=NULL, started_at=NULL WHERE id=? AND status='running'",
+                    (job_id,),
                 )
-                cleaned += 1
-                log.warning("Orphaned session %s (pid=%s) marked as killed", row["id"], pid)
-                if row["job_id"]:
-                    requeued_jobs.append(row["job_id"])
+                log.info("Re-queued orphaned job #%d", job_id)
 
-        # Re-queue jobs that were running (their session died)
-        for job_id in requeued_jobs:
-            conn.execute(
-                "UPDATE jobs SET status='queued', session_id=NULL, started_at=NULL WHERE id=? AND status='running'",
-                (job_id,),
-            )
-            log.info("Re-queued orphaned job #%d", job_id)
+            stale_jobs = conn.execute(
+                "SELECT id FROM jobs WHERE status='running' AND session_id IS NULL"
+            ).fetchall()
+            for row in stale_jobs:
+                conn.execute(
+                    "UPDATE jobs SET status='queued', started_at=NULL WHERE id=?",
+                    (row["id"],),
+                )
+                log.info("Re-queued stale job #%d (no session)", row["id"])
 
-        # Also catch any running jobs with no session at all
-        stale_jobs = conn.execute(
-            "SELECT id FROM jobs WHERE status='running' AND session_id IS NULL"
-        ).fetchall()
-        for row in stale_jobs:
-            conn.execute(
-                "UPDATE jobs SET status='queued', started_at=NULL WHERE id=?",
-                (row["id"],),
-            )
-            log.info("Re-queued stale job #%d (no session)", row["id"])
-
-        if cleaned or requeued_jobs or stale_jobs:
-            conn.commit()
-        conn.close()
+            if cleaned or requeued_jobs or stale_jobs:
+                conn.commit()
+        finally:
+            conn.close()
     if cleaned:
         log.info("Cleaned up %d orphaned session(s), re-queued %d job(s)",
                  cleaned, len(requeued_jobs) + len(stale_jobs))

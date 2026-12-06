@@ -7,10 +7,10 @@ import subprocess
 import threading
 import time
 import uuid
-from typing import Optional
 
 from .config import SCRIPTS_DIR, _READ_ONLY_SESSION_TYPES, _build_session_env
-from .db import _db_lock, _get_db, _repo_to_project, _sse_publish, log
+from .db import _repo_to_project, _sse_publish, log
+from .utils import db_conn
 from .worktrees import _discover_worktree, _ensure_session_worktree
 
 # Per-million-token pricing: (input, output, cache_write, cache_read)
@@ -63,8 +63,7 @@ def create_session(
         if max_turns is None:
             max_turns = rule_turns
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute(
             """INSERT INTO sessions
                (id, job_id, type, repo, project, pr, branch, worktree,
@@ -73,18 +72,14 @@ def create_session(
             (session_id, job_id, session_type, repo, project, pr,
              branch, worktree, prompt, prompt, now, model),
         )
-        conn.commit()
-        conn.close()
 
     log.info("Session created: %s [%s] %s#%s", session_id, session_type, repo, pr)
     return session_id
 
 
 def start_session(session_id: str) -> bool:
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        conn.close()
 
     if not row:
         log.error("Session not found: %s", session_id)
@@ -118,12 +113,9 @@ def _run_session(session_id: str, session: dict) -> None:
         iso_wt = _ensure_session_worktree(session, main_worktree)
         if iso_wt:
             worktree = iso_wt
-            with _db_lock:
-                conn = _get_db()
+            with db_conn(commit=True) as conn:
                 conn.execute("UPDATE sessions SET worktree=? WHERE id=?",
                              (iso_wt, session_id))
-                conn.commit()
-                conn.close()
 
     if not worktree:
         worktree = str(SCRIPTS_DIR)
@@ -152,14 +144,11 @@ def _run_session(session_id: str, session: dict) -> None:
     log.info("Starting session %s: %s", session_id, " ".join(cmd[:6]))
 
     now = time.time()
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute(
             "UPDATE sessions SET status='running', started_at=? WHERE id=?",
             (now, session_id),
         )
-        conn.commit()
-        conn.close()
 
     _sse_publish(session_id, "status", {"status": "running", "started_at": now})
 
@@ -183,11 +172,8 @@ def _run_session(session_id: str, session: dict) -> None:
             "started_at": now,
         }
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute("UPDATE sessions SET pid=? WHERE id=?", (proc.pid, session_id))
-        conn.commit()
-        conn.close()
 
     seq = 0
     cost_data = {}
@@ -220,14 +206,11 @@ def _run_session(session_id: str, session: dict) -> None:
             seq += 1
             now = time.time()
 
-            with _db_lock:
-                conn = _get_db()
+            with db_conn(commit=True) as conn:
                 conn.execute(
                     "INSERT INTO transcript (session_id, seq, ts, type, data) VALUES (?, ?, ?, ?, ?)",
                     (session_id, seq, now, event.get("type", "unknown"), json.dumps(event)),
                 )
-                conn.commit()
-                conn.close()
 
             _sse_publish(session_id, "message", event)
 
@@ -242,14 +225,11 @@ def _run_session(session_id: str, session: dict) -> None:
                     session["pr"] = detected_pr
                     if not session.get("repo"):
                         session["repo"] = detected_repo
-                    with _db_lock:
-                        conn = _get_db()
+                    with db_conn(commit=True) as conn:
                         conn.execute(
                             "UPDATE sessions SET pr=?, repo=COALESCE(NULLIF(repo,''),?) WHERE id=?",
                             (detected_pr, detected_repo, session_id),
                         )
-                        conn.commit()
-                        conn.close()
                     log.info("Session %s: detected PR %s#%d", session_id, detected_repo, detected_pr)
 
             if event.get("type") == "assistant":
@@ -279,8 +259,7 @@ def _run_session(session_id: str, session: dict) -> None:
                     est = _estimate_cost(model_id, in_tok, out_tok, cache_read, cache_write)
                     cost_data["cost_usd"] = cost_data.get("cost_usd", 0) + est
                     if cost_data["turns"] % 3 == 0:
-                        with _db_lock:
-                            conn = _get_db()
+                        with db_conn(commit=True) as conn:
                             conn.execute(
                                 """UPDATE sessions SET input_tokens=?, output_tokens=?,
                                    cache_read=?, cache_write=?, cost_usd=?,
@@ -294,8 +273,6 @@ def _run_session(session_id: str, session: dict) -> None:
                                  cost_data["context_tokens"], cost_data.get("context_window", 200000),
                                  session_id),
                             )
-                            conn.commit()
-                            conn.close()
 
             if event.get("type") == "result":
                 usage = event.get("usage", {})
@@ -354,8 +331,7 @@ def _finish_session(session_id: str, status: str, exit_code: int = -1,
     with _sessions_lock:
         _active_sessions.pop(session_id, None)
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute(
             """UPDATE sessions SET
                 status=?, finished_at=?, exit_code=?, error=?,
@@ -383,8 +359,6 @@ def _finish_session(session_id: str, status: str, exit_code: int = -1,
                 "UPDATE jobs SET status=?, finished_at=? WHERE id=?",
                 (status, now, row["job_id"]),
             )
-        conn.commit()
-        conn.close()
 
     _sse_publish(session_id, "status", {"status": status, "finished_at": now})
 
@@ -398,12 +372,10 @@ def _finish_session(session_id: str, status: str, exit_code: int = -1,
     log.info("Session %s finished: %s (exit=%s, cost=$%.4f)",
              session_id, status, exit_code, cost.get("cost_usd", 0))
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         s_row = conn.execute(
             "SELECT repo, pr FROM sessions WHERE id=?", (session_id,)
         ).fetchone()
-        conn.close()
     if s_row and s_row["repo"] and s_row["pr"]:
         threading.Thread(
             target=_refresh_single_pr,
@@ -417,14 +389,12 @@ def _finish_session(session_id: str, status: str, exit_code: int = -1,
     if already:
         return
 
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         job_row = conn.execute(
             """SELECT s.job_id, j.type as job_type FROM sessions s
                LEFT JOIN jobs j ON s.job_id = j.id WHERE s.id=?""",
             (session_id,)
         ).fetchone()
-        conn.close()
     if job_row and job_row["job_id"]:
         if status == "done" and job_row["job_type"] == "triage":
             threading.Thread(target=_dispatch_triage_fixes, daemon=True,
@@ -461,8 +431,7 @@ def kill_session(session_id: str) -> bool:
 def resume_session(session_id: str, prompt: str, model: str = "") -> bool:
     """Reset a finished session so it can be re-run with --resume."""
     from .queue import _worker_lock, _finished_sessions
-    with _db_lock:
-        conn = _get_db()
+    with db_conn(commit=True) as conn:
         conn.execute(
             """UPDATE sessions SET
                 status='pending', prompt=?, finished_at=NULL,
@@ -471,8 +440,6 @@ def resume_session(session_id: str, prompt: str, model: str = "") -> bool:
                WHERE id=?""",
             (prompt, model, session_id),
         )
-        conn.commit()
-        conn.close()
 
     with _worker_lock:
         _finished_sessions.discard(session_id)
@@ -482,10 +449,8 @@ def resume_session(session_id: str, prompt: str, model: str = "") -> bool:
 
 
 def get_session(session_id: str) -> Optional[dict]:
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-        conn.close()
     return dict(row) if row else None
 
 
@@ -511,15 +476,13 @@ def list_sessions(limit: int = 50, offset: int = 0, status: str = "",
     # Always surface running sessions on top regardless of offset
     running_rows: list[dict] = []
     if offset == 0:
-        with _db_lock:
-            conn = _get_db()
+        with db_conn() as conn:
             running_clause = ("WHERE status = 'running'" if not clauses
                               else where + " AND status = 'running'")
             running_rows = [dict(r) for r in conn.execute(
                 f"SELECT * FROM sessions {running_clause} ORDER BY created_at DESC",
                 params,
             ).fetchall()]
-            conn.close()
     running_ids = {r["id"] for r in running_rows}
     # Exclude running from the main paginated query to avoid duplicates
     excl_clause = where
@@ -530,13 +493,11 @@ def list_sessions(limit: int = 50, offset: int = 0, status: str = "",
                        if where else f"WHERE id NOT IN ({placeholders})")
         excl_params = list(params) + list(running_ids)
     fetch = limit + 1  # fetch one extra to detect has_more
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             f"SELECT * FROM sessions {excl_clause} ORDER BY created_at DESC LIMIT ? OFFSET ?",
             (*excl_params, fetch, offset),
         ).fetchall()
-        conn.close()
     has_more = len(rows) > limit
     page_rows = [dict(r) for r in rows[:limit]]
     # Merge: running (offset==0 only) then page, dedup
@@ -550,11 +511,9 @@ def list_sessions(limit: int = 50, offset: int = 0, status: str = "",
 
 
 def get_transcript(session_id: str, since_seq: int = 0) -> list[dict]:
-    with _db_lock:
-        conn = _get_db()
+    with db_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM transcript WHERE session_id=? AND seq > ? ORDER BY seq",
             (session_id, since_seq),
         ).fetchall()
-        conn.close()
     return [dict(r) for r in rows]

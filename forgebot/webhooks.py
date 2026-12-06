@@ -18,6 +18,20 @@ from .signals import (
 )
 
 
+_CI_FAILURE_CONCLUSIONS = {"failure", "action_required", "timed_out"}
+_CI_CANCELLED_CONCLUSIONS = {"cancelled", "skipped", "neutral"}
+
+
+def _conclusion_to_signal(conclusion: str) -> str | None:
+    if conclusion == "success":
+        return "CI_GREEN"
+    if conclusion in _CI_FAILURE_CONCLUSIONS:
+        return "CI_FAILED"
+    if conclusion in _CI_CANCELLED_CONCLUSIONS:
+        return "CI_CANCELLED"
+    return None
+
+
 def _gh_event_to_signals(event: str, payload: dict) -> list[str]:
     signals = []
     action = payload.get("action", "")
@@ -41,25 +55,12 @@ def _gh_event_to_signals(event: str, payload: dict) -> list[str]:
         elif action in ("converted_to_draft",):
             signals.append("DRAFT")
 
-    elif event == "check_run":
+    elif event in ("check_run", "check_suite"):
         if action == "completed":
-            conclusion = payload.get("check_run", {}).get("conclusion")
-            if conclusion == "success":
-                signals.append("CI_GREEN")
-            elif conclusion in ("failure", "action_required", "timed_out"):
-                signals.append("CI_FAILED")
-            elif conclusion in ("cancelled", "skipped", "neutral"):
-                signals.append("CI_CANCELLED")
-
-    elif event == "check_suite":
-        if action == "completed":
-            conclusion = payload.get("check_suite", {}).get("conclusion")
-            if conclusion == "success":
-                signals.append("CI_GREEN")
-            elif conclusion in ("failure", "action_required", "timed_out"):
-                signals.append("CI_FAILED")
-            elif conclusion in ("cancelled", "skipped", "neutral"):
-                signals.append("CI_CANCELLED")
+            conclusion = payload.get(event, {}).get("conclusion")
+            sig = _conclusion_to_signal(conclusion)
+            if sig:
+                signals.append(sig)
 
     elif event == "pull_request_review":
         state = payload.get("review", {}).get("state", "")
@@ -92,12 +93,9 @@ def _gh_event_to_signals(event: str, payload: dict) -> list[str]:
     elif event == "workflow_run":
         if action == "completed":
             conclusion = payload.get("workflow_run", {}).get("conclusion")
-            if conclusion == "success":
-                signals.append("CI_GREEN")
-            elif conclusion in ("failure", "timed_out", "action_required"):
-                signals.append("CI_FAILED")
-            elif conclusion in ("cancelled", "skipped", "neutral"):
-                signals.append("CI_CANCELLED")
+            sig = _conclusion_to_signal(conclusion)
+            if sig:
+                signals.append(sig)
 
     elif event == "status":
         state = payload.get("state", "")
