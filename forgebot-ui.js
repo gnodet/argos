@@ -5482,7 +5482,12 @@ async function openIssueDetail(repo, number, title) {
   split.classList.add('detail-open');
   // Mobile: update topbar title + hide filter bar in detail view
   setMobileTitle(`#${number}${title ? ' ' + title : ''}`, true);
-  if (isMobile()) _setMobileFilterBar(null);
+  if (isMobile()) {
+    _setMobileFilterBar(null);
+    // Scroll to top — the detail panel is in normal flow, body may be scrolled down
+    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
+  }
   updateHash();
 
   try {
@@ -5502,6 +5507,7 @@ function closeIssueDetail() {
   split.classList.remove('detail-open');
   _issueDetailRepo = '';
   _issueDetailNumber = 0;
+  if (isMobile()) { window.scrollTo(0, 0); document.body.scrollTop = 0; }
   _syncMobileState();
   updateHash();
 }
