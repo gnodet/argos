@@ -1078,6 +1078,7 @@ function restoreFromHash() {
     const number = parseInt(parts[3], 10);
     const tabEl = document.querySelector('[data-pane="projects"]');
     if (tabEl) switchMainTab(tabEl, true);
+    _prViewActive = true;
     showPRView(repo, number);
     return;
   }
@@ -1087,6 +1088,7 @@ function restoreFromHash() {
     if (parts[1] && parts[2]) activeProject = `${parts[1]}/${parts[2]}`;
     else if (parts[1]) activeProject = parts[1];
     else activeProject = '__all__';
+    _prViewActive = false;
     const tabEl = document.querySelector('[data-pane="projects"]');
     if (tabEl) switchMainTab(tabEl, true);
     renderProjectTabs();
@@ -1560,6 +1562,7 @@ document.addEventListener('click', async (e) => {
 let projectsData = [];
 let activeProject = '__all__';
 let expandedPR = null;
+let _prViewActive = false;  // true while a PR detail is shown in proj-content
 function currentPRView() {
   const m = location.hash.match(/^#pr\/([^/]+\/[^/]+)\/(\d+)/);
   return m ? { repo: m[1], number: parseInt(m[2], 10) } : null;
@@ -1620,6 +1623,7 @@ function renderProjectTabs() {
 
 function selectProject(name) {
   _dismissTooltips();
+  _prViewActive = false;
   activeProject = name;
   renderProjectTabs();
   renderProjectPRs();
@@ -1718,7 +1722,7 @@ function setPRView(mode) {
 }
 
 function renderProjectPRs() {
-  if (currentPRView()) return;
+  if (_prViewActive) return;
   const el = document.getElementById('proj-content');
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'
@@ -2069,6 +2073,7 @@ function togglePR(key) {
 
 async function showPRView(repo, number, refresh) {
   _dismissTooltips();
+  _prViewActive = true;
   const hash = `pr/${repo}/${number}`;
   if (_lastHash !== hash) { _lastHash = hash; history.pushState(null, '', '#' + hash); }
   const el = document.getElementById('proj-content');
@@ -2083,6 +2088,7 @@ async function showPRView(repo, number, refresh) {
 }
 
 function closePRView() {
+  _prViewActive = false;
   const hash = activeProject ? `projects/${activeProject}` : 'projects';
   _lastHash = hash;
   history.pushState(null, '', '#' + hash);
