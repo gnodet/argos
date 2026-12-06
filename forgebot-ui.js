@@ -19,15 +19,22 @@ function _slideTo(level, animate = true) {
   if (!animate) {
     void rail.offsetWidth;
     rail.style.transition = '';
+    // Instant transition: reset scroll immediately
+    _resetSlideScreenScroll(level);
+  } else {
+    // Animated transition: reset scroll after animation completes (.28s)
+    setTimeout(() => _resetSlideScreenScroll(level), 290);
   }
-  // Reset scroll to top on the target screen
+  _syncMobileFilterBar();
+}
+
+function _resetSlideScreenScroll(level) {
   const screens = ['mobile-project-list', 'mobile-project-hub', 'mobile-proj-content'];
   const targetId = screens[level];
   if (targetId) {
     const el = document.getElementById(targetId);
     if (el) el.scrollTop = 0;
   }
-  _syncMobileFilterBar();
 }
 
 function _saveChatStarred() { localStorage.setItem('chatStarred', JSON.stringify([..._chatStarred])); }
