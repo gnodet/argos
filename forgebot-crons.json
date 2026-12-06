@@ -9,11 +9,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": 1796590800.6932223,
+    "last_run": 1796598600.2053723,
     "last_status": "error",
-    "last_error": "21:00:00 ERROR: gh CLI not found\n",
-    "last_duration": 0.0,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-regen-push-20261206-210000.log"
+    "last_error": "23:10:00 ERROR: No GitHub token available\n",
+    "last_duration": 0.1,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-regen-push-20261206-231000.log"
   },
   {
     "name": "maven-weekly-digest",
@@ -71,11 +71,11 @@
     "model": "haiku",
     "effort": "",
     "enabled": true,
-    "last_run": 1796587201.7695363,
+    "last_run": 1796594401.2777874,
     "last_status": "done",
     "last_error": "",
-    "last_duration": 0.6,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-triage-20261206-200001.log"
+    "last_duration": 0.5,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-triage-20261206-220000.log"
   },
   {
     "name": "camel-jira-reconcile",
@@ -87,11 +87,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": 1796590801.9261272,
-    "last_status": "error",
-    "last_error": "JQL: project = CAMEL AND assignee = gnodet AND status = \"In Progress\"\nTraceback (most recent call last):\n  File \"/usr/lib/python3.13/urllib/request.py\", line 1319, in do_open\n    h.request(req.get_method(), req.selector, req.data, headers,\n    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n              encode_chunked=req.has_header('Transfer-encoding'))\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1367, in requ",
-    "last_duration": 1.2,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-reconcile-20261206-210000.log"
+    "last_run": 1796598002.5851336,
+    "last_status": "done",
+    "last_error": "",
+    "last_duration": 2.5,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-reconcile-20261206-230000.log"
   },
   {
     "name": "review-loop",

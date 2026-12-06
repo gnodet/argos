@@ -1,5 +1,6 @@
 """GitHub API (REST + GraphQL), PR data fetching/cache, and project management."""
 
+import base64
 import json
 import os
 import subprocess
@@ -631,6 +632,182 @@ def invalidate_issues_cache(repo: str = "") -> None:
                 del _issues_cache[k]
         else:
             _issues_cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# ETag-based REST probe helper
+# ---------------------------------------------------------------------------
+
+_issues_etag_cache: dict[str, str] = {}  # cache_key -> etag
+_issues_etag_lock = threading.Lock()
+
+
+def _gh_rest_conditional(path: str, etag: Optional[str] = None) -> tuple[int, str | None]:
+    """Make a conditional GET to GitHub REST. Returns (status, new_etag).
+    Status 304 means unchanged (304 never counts against primary rate limit).
+    """
+    url = f"https://api.github.com/{path.lstrip('/')}"
+    headers = {
+        "Authorization": f"token {_gh_token()}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if etag:
+        headers["If-None-Match"] = etag
+    try:
+        req = Request(url, headers=headers)
+        with urlopen(req, timeout=20) as resp:
+            return resp.status, resp.headers.get("ETag")
+    except HTTPError as e:
+        if e.code == 304:
+            return 304, None
+        log.warning("GitHub REST conditional %s → %d", path, e.code)
+        return e.code, None
+    except Exception as e:
+        log.warning("GitHub REST conditional %s → %s", path, e)
+        return 0, None
+
+
+# ---------------------------------------------------------------------------
+# Unified paginated item fetch (PRs + Issues)
+# ---------------------------------------------------------------------------
+
+def fetch_items_page(
+    repo: str,
+    item_type: str,
+    cursor: Optional[str] = None,
+    limit: int = 50,
+    states: Optional[list[str]] = None,
+    label: str = "",
+) -> dict:
+    """Return one page of PRs or issues for a repo.
+
+    cursor is an opaque base64-encoded JSON string produced by a prior call.
+    Returns: {items, next_cursor, has_more}
+    """
+    if item_type == "pr":
+        return _fetch_pr_items_page(repo, cursor, limit)
+    elif item_type == "issue":
+        return _fetch_issue_items_page(repo, cursor, limit, states=states, label=label)
+    else:
+        return {"items": [], "next_cursor": None, "has_more": False}
+
+
+def _make_cursor(data: dict) -> str:
+    return base64.b64encode(json.dumps(data).encode()).decode()
+
+
+def _parse_cursor(cursor: Optional[str]) -> dict:
+    if not cursor:
+        return {}
+    try:
+        return json.loads(base64.b64decode(cursor).decode())
+    except Exception:
+        return {}
+
+
+def _fetch_pr_items_page(repo: str, cursor: Optional[str], limit: int) -> dict:
+    """Serve PRs from the existing proactive cache with virtual cursor = offset."""
+    decoded = _parse_cursor(cursor)
+    offset = decoded.get("offset", 0)
+    with _pr_cache_lock:
+        cached = _pr_cache.get(repo)
+    all_prs = cached["data"] if cached else []
+    page = all_prs[offset:offset + limit]
+    new_offset = offset + len(page)
+    has_more = new_offset < len(all_prs)
+    next_cursor = _make_cursor({"offset": new_offset}) if has_more else None
+    return {"items": page, "next_cursor": next_cursor, "has_more": has_more}
+
+
+def _fetch_issue_items_page(
+    repo: str, cursor: Optional[str], limit: int,
+    states: Optional[list[str]] = None, label: str = "",
+) -> dict:
+    """Fetch one page of issues via GraphQL, using ETag REST probe to skip if unchanged."""
+    decoded = _parse_cursor(cursor)
+    gh_cursor = decoded.get("gh_cursor")  # real GraphQL cursor, None for first page
+
+    states_param = states or ["OPEN"]
+    state_key = ",".join(states_param)
+    etag_key = f"{repo}:{state_key}:{label}"
+
+    # ETag probe on first page only (gh_cursor is None) — free 304 check
+    if gh_cursor is None:
+        with _issues_etag_lock:
+            old_etag = _issues_etag_cache.get(etag_key)
+        # Build a stable REST URL that reflects the same filter as the GraphQL query
+        rest_path = f"repos/{repo}/issues?state={'open' if 'OPEN' in states_param and 'CLOSED' not in states_param else 'all'}&per_page=1&sort=updated&direction=desc"
+        status, new_etag = _gh_rest_conditional(rest_path, old_etag)
+        if status == 304:
+            # Nothing changed — return cached first page if available
+            cache_key = f"{repo}:{state_key}:{label}"
+            with _issues_cache_lock:
+                cached = _issues_cache.get(cache_key)
+            if cached:
+                page = cached["data"][:limit]
+                stored_cursor = cached.get("next_cursor")
+                has_more = cached.get("has_more", False)
+                return {"items": page, "next_cursor": stored_cursor, "has_more": has_more}
+            # No cache yet despite 304 — fall through to fetch
+        elif new_etag:
+            with _issues_etag_lock:
+                _issues_etag_cache[etag_key] = new_etag
+
+    # Fetch one page via GraphQL
+    owner, name = repo.split("/", 1)
+    items: list[dict] = []
+    next_gh_cursor = None
+    has_more = False
+    try:
+        data = _gh_graphql(_ISSUES_QUERY, {
+            "owner": owner, "name": name,
+            "cursor": gh_cursor, "states": states_param,
+        })
+        repo_data = data.get("repository", {})
+        issues_data = repo_data.get("issues", {})
+        nodes = issues_data.get("nodes", [])
+        page_info = issues_data.get("pageInfo", {})
+        has_more = page_info.get("hasNextPage", False)
+        next_gh_cursor = page_info.get("endCursor") if has_more else None
+
+        for issue in nodes:
+            labels = [n["name"] for n in issue.get("labels", {}).get("nodes", [])]
+            if label and label not in labels:
+                continue
+            items.append({
+                "number": issue["number"],
+                "title": issue["title"],
+                "url": issue["url"],
+                "state": issue["state"],
+                "created_at": issue["createdAt"],
+                "updated_at": issue["updatedAt"],
+                "author": issue.get("author", {}).get("login", ""),
+                "labels": labels,
+                "label_colors": {
+                    n["name"]: n["color"]
+                    for n in issue.get("labels", {}).get("nodes", [])
+                },
+                "comments": issue.get("comments", {}).get("totalCount", 0),
+                "body": (issue.get("body") or "")[:500],
+            })
+    except Exception as e:
+        log.warning("fetch_issue_items_page %s: %s", repo, e)
+
+    next_cursor = _make_cursor({"gh_cursor": next_gh_cursor}) if has_more else None
+
+    # Cache first-page result for ETag 304 fast path
+    if gh_cursor is None and items:
+        cache_key = f"{repo}:{state_key}:{label}"
+        with _issues_cache_lock:
+            _issues_cache[cache_key] = {
+                "data": items,
+                "ts": time.time(),
+                "next_cursor": next_cursor,
+                "has_more": has_more,
+            }
+
+    return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
 
 
 # ---------------------------------------------------------------------------

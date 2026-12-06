@@ -542,6 +542,31 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             else:
                 _json_resp(self, 400, {"error": "use /api/ref/{owner}/{repo}/{number}"})
 
+        elif path == "/api/items":
+            qs = parse_qs(urlparse(self.path).query)
+            repo = qs.get("repo", [""])[0]
+            item_type = qs.get("type", ["pr"])[0]  # 'pr' | 'issue'
+            cursor = qs.get("cursor", [None])[0] or None
+            limit = min(int(qs.get("limit", ["50"])[0]), 100)
+            state_param = qs.get("state", ["OPEN"])[0].upper()
+            label = qs.get("label", [""])[0]
+            if not repo:
+                _json_resp(self, 400, {"error": "repo required"})
+            elif item_type not in ("pr", "issue"):
+                _json_resp(self, 400, {"error": "type must be 'pr' or 'issue'"})
+            else:
+                if state_param == "ALL":
+                    states = ["OPEN", "CLOSED"]
+                elif state_param in ("OPEN", "CLOSED"):
+                    states = [state_param]
+                else:
+                    states = ["OPEN"]
+                result = github.fetch_items_page(
+                    repo, item_type, cursor=cursor, limit=limit,
+                    states=states, label=label,
+                )
+                _json_resp(self, 200, result)
+
         elif path == "/api/issues":
             qs = parse_qs(urlparse(self.path).query)
             repo = qs.get("repo", [""])[0]

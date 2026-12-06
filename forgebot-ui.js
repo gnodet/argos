@@ -1,6 +1,17 @@
-// ── Mobile slide navigation ───────────────────────────────────
-// Level 0 = project list, 1 = project hub, 2 = PR list / PR detail
-let _mobileLevel = 0;
+// ── Unified navigation state ──────────────────────────────────
+// section: 'hub'|'prs'|'pr'|'issues'|'issue'|'sessions'|'session'|'jobs'
+// repo: 'owner/repo' or '' for global views
+// id: PR/issue number or session ID (null when not applicable)
+let _nav = { section: 'prs', repo: '', id: null, title: null };
+
+// Map section → mobile rail level
+const _NAV_LEVEL = {
+  hub: 1, prs: 2, pr: 3, issues: 2, issue: 3,
+  sessions: 2, session: 3, jobs: 2,
+};
+
+// ── Mobile slide rail ─────────────────────────────────────────
+// Level 0 = project list, 1 = project hub, 2 = list, 3 = detail
 
 // ── Chat / session state ─────────────────────────────────────
 let currentSession = null;
@@ -13,30 +24,29 @@ function _slideTo(level, animate = true) {
   if (!isMobile()) return;
   const rail = document.getElementById('mobile-slide-rail');
   if (!rail) return;
-  _mobileLevel = level;
   if (!animate) rail.style.transition = 'none';
   rail.style.transform = `translateX(${-level * 100}%)`;
   if (!animate) {
     void rail.offsetWidth;
     rail.style.transition = '';
-    // Instant transition: reset scroll immediately
     _resetSlideScreenScroll(level);
   } else {
-    // Animated transition: reset scroll after animation completes (.28s)
     setTimeout(() => _resetSlideScreenScroll(level), 290);
   }
   _syncMobileFilterBar();
 }
 
 function _resetSlideScreenScroll(level) {
-  // On mobile, body is the actual scrolling container (overflow-y: auto; height: auto)
-  // Individual screen elements have no real scroll — reset the window/body instead.
+  // Scroll the specific slide screen to top instead of the whole body
+  const screens = ['mobile-project-list','mobile-project-hub','mobile-proj-content','mobile-proj-detail'];
+  const id = screens[level];
+  if (id) {
+    const el = document.getElementById(id);
+    if (el) { el.scrollTop = 0; return; }
+  }
+  // Fallback for body-scroll layouts
   window.scrollTo(0, 0);
   document.body.scrollTop = 0;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    window.scrollTo(0, 0);
-    document.body.scrollTop = 0;
-  }));
 }
 
 function _saveChatStarred() { localStorage.setItem('chatStarred', JSON.stringify([..._chatStarred])); }
@@ -1298,10 +1308,10 @@ function _buildIssueFilterPills() {
 
 function _syncMobileFilterBar() {
   if (!isMobile()) return;
-  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
-  if (pane === 'projects' && activeProject !== '__all__' && !_prViewActive && _mobileLevel === 2) {
+  const { section } = _nav;
+  if (section === 'prs') {
     _setMobileFilterBar(_buildPRFilterPills());
-  } else if (pane === 'issues' && !_issueDetailNumber) {
+  } else if (section === 'issues') {
     _setMobileFilterBar(_buildIssueFilterPills());
   } else {
     _setMobileFilterBar(null);
@@ -1311,39 +1321,24 @@ function _syncMobileFilterBar() {
 function mobileNavTo(pane) {
   document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
   if (pane === 'projects') {
-    // Go to the top-level project list (reset to __all__)
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl) switchMainTab(tabEl);
-    _slideTo(0);
-    activeProject = '__all__';
-    renderProjectTabs();
-    renderMobileProjectList();
-    setMobileTitle('Projects', false);
+    _selectProjectMobile('__all__');
     return;
   }
   if (pane === 'prs') {
-    // Go to PR list: if a project is selected → L2, else → L0 to pick one
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl) switchMainTab(tabEl);
     if (activeProject !== '__all__') {
-      _slideTo(2);
-      renderProjectPRs();
-      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
-      _syncMobileFilterBar();
+      navigateTo('prs', activeProject);
     } else {
-      _slideTo(0);
-      setMobileTitle('Projects', false);
+      _selectProjectMobile('__all__');
     }
     return;
   }
   if (pane === 'issues') {
-    const tabEl = document.querySelector('[data-pane="issues"]');
-    if (tabEl) switchMainTab(tabEl);
-    return;
-  }
-  if (pane === 'chat') {
-    const tabEl = document.querySelector('[data-pane="chat"]');
-    if (tabEl) switchMainTab(tabEl);
+    if (activeProject !== '__all__') {
+      navigateTo('issues', activeProject);
+    } else {
+      const tabEl = document.querySelector('[data-pane="issues"]');
+      if (tabEl) switchMainTab(tabEl);
+    }
     return;
   }
   const tabEl = document.querySelector(`[data-pane="${pane}"]`);
@@ -1351,50 +1346,23 @@ function mobileNavTo(pane) {
 }
 
 function mobileGoBack() {
-  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
   if (!isMobile()) return;
+  const { section } = _nav;
 
-  if (pane === 'projects') {
-    // Level 3 → 2: PR detail → PR list
-    if (_prViewActive) {
-      closePRView();      // closes detail, stays on L2 (PR list)
-      _slideTo(2);
-      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
-      updateHash();
-      return;
-    }
-    // Level 2 → 1: PR list → hub
-    if (_mobileLevel === 2) {
-      _slideTo(1);
-      renderMobileProjectHub(activeProject);
-      setMobileTitle(activeProject.split('/').pop(), true);
-      updateHash();
-      return;
-    }
-    // Level 1 → 0: hub → project list
-    if (_mobileLevel === 1) {
-      _selectProjectMobile('__all__');
-      return;
-    }
-    // Already at L0, nothing to do
-    return;
-  }
-
-  // Other panes: issue detail → issue list
-  if (_issueDetailNumber) { closeIssueDetail(); return; }
-
-  // Chat detail → chat list
+  // Chat detail → chat list (not part of _nav yet)
   if (document.getElementById('pane-chat')?.classList.contains('chat-view-open')) {
     chatGoBack(); return;
   }
 
-  // Any non-projects pane → animate slide back in from the left, then switch to hub
+  // All project-section back navigation goes through navigateBack()
+  if (['hub','prs','pr','issues','issue','sessions','session','jobs'].includes(section)) {
+    navigateBack(); return;
+  }
+
+  // Other panes: slide back to projects hub if a project is selected
   if (activeProject !== '__all__') {
     _mobileSlideInFromLeft('projects', () => {
-      _slideTo(1, false);
-      setMobileTitle(activeProject.split('/').pop(), true);
-      _syncMobileState();
-      updateHash();
+      navigateTo('hub', activeProject, null, false);
     });
   } else {
     const tabEl = document.querySelector('[data-pane="projects"]');
@@ -1427,61 +1395,35 @@ function _mobileSlideInFromLeft(targetPane, afterSwitch) {
   }, 220);
 }
 
-// Mobile bottom tab: switch between PRs / Issues / Chat within the current project
+// Mobile bottom tab: switch between PRs / Issues / Sessions within the current project
 function mobileBottomTab(tab) {
   _mobileProjectTab = tab;
   document.querySelectorAll('.mobile-bottom-tab').forEach(b => {
     b.classList.toggle('active', b.dataset.mbt === tab);
   });
   if (tab === 'prs') {
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
-      switchMainTab(tabEl, true);
-    }
-    renderProjectPRs();
-    _syncMobileState();
+    navigateTo('prs', activeProject);
   } else if (tab === 'issues') {
-    const tabEl = document.querySelector('[data-pane="issues"]');
-    if (tabEl) {
-      if (document.querySelector('.main-tab.active')?.dataset?.pane !== 'issues') {
-        switchMainTab(tabEl, true);
-      }
-      // Auto-select the same project in issues pane
-      if (activeProject !== '__all__' && _issuesRepo !== activeProject) {
-        _issuesRepo = activeProject;
-        renderIssueRepoTabs();
-        loadIssues();
-      } else if (!_issuesRepo) {
-        initIssuesPane();
-      }
-    }
-    _syncMobileState();
+    navigateTo('issues', activeProject);
   } else if (tab === 'chat') {
-    const tabEl = document.querySelector('[data-pane="chat"]');
-    if (tabEl) switchMainTab(tabEl, true);
-    _syncMobileState();
+    navigateTo('sessions', activeProject);
   }
-  updateHash();
 }
 
 // Called when selecting a project on mobile (from project-list cards)
 function _selectProjectMobile(name) {
-  _prViewActive = false;
   activeProject = name;
   renderProjectTabs();
   if (name !== '__all__') {
-    // Render hub and slide to L1
-    renderMobileProjectHub(name);
+    navigateTo('hub', name);
     _slideTo(1);
-    setMobileTitle(name.split('/').pop(), true);
   } else {
-    // Back to project list (L0)
+    _nav = { section: 'prs', repo: '', id: null };
     _slideTo(0);
     renderMobileProjectList();
     setMobileTitle('Projects', false);
+    _updateNavHash();
   }
-  _syncMobileState();
-  updateHash();
 }
 
 // Render L1: project hub overview tiles
@@ -1538,38 +1480,20 @@ function renderMobileProjectHub(repo) {
     <div class="mph-group">
       ${tile('📋', 'Pull Requests', prOpen, true, `_mobileHubNav('prs','${escHtml(repo)}')`)}
       ${tile('🐛', 'Issues', issueCount, true, `_mobileHubNav('issues','${escHtml(repo)}')`)}
-      ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat','${escHtml(repo)}')`)}
+      ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('sessions','${escHtml(repo)}')`)}
       ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs','${escHtml(repo)}')`)}
     </div>`;
-  // Reset scroll after injection — body is the real scroll container on mobile
-  window.scrollTo(0, 0);
-  document.body.scrollTop = 0;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    window.scrollTo(0, 0);
-    document.body.scrollTop = 0;
-  }));
+  el.scrollTop = 0;
 }
 
 // Navigate from hub tile to a sub-view (slide L1 → L2)
 function _mobileHubNav(section, repo) {
-  // Always re-sync activeProject from the tile that was tapped
   if (repo && repo !== '__all__') activeProject = repo;
   document.getElementById('mobile-topbar-dropdown')?.classList.remove('open');
-  if (section === 'prs') {
-    _slideTo(2);
-    renderProjectPRs();
-    setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
-    _syncMobileFilterBar();
-    updateHash();
-  } else if (section === 'issues') {
-    if (activeProject && activeProject !== '__all__') {
-      _issuesRepo = activeProject;
-    }
-    _mobileSlideOutThenSwitch('issues', `${activeProject}/issues`);
-  } else if (section === 'chat') {
+  if (section === 'chat') {
     _mobileSlideOutThenSwitch('chat', `${activeProject}/sessions`);
-  } else if (section === 'jobs') {
-    _mobileSlideOutThenSwitch('jobs', `${activeProject}/jobs`);
+  } else {
+    navigateTo(section, repo || activeProject);
   }
 }
 
@@ -1597,8 +1521,6 @@ function _mobileSlideOutThenSwitch(targetPane, hashPath) {
 function renderMobileProjectList() {
   const el = document.getElementById('mobile-project-list');
   if (!el) return;
-  window.scrollTo(0, 0);
-  document.body.scrollTop = 0;
   if (!projectsData || projectsData.length === 0) {
     el.innerHTML = '<div class="chat-empty" style="margin-top:2rem">Loading projects…</div>';
     return;
@@ -1648,46 +1570,10 @@ function renderMobileProjectList() {
   }).join('');
 }
 
-// Sync the mobile UI state: topbar title, back button, bottom tabs
+// _syncMobileState: legacy shim — delegates to _updateNavMobileChrome which derives
+// all state from _nav. Kept for call sites not yet migrated.
 function _syncMobileState() {
-  if (!isMobile()) return;
-  const pane = document.querySelector('.main-tab.active')?.dataset?.pane;
-  const body = document.body;
-  const projectSelected = activeProject !== '__all__';
-
-  // Bottom tabs: shown only at L2+ when on the projects pane (PR list)
-  const showBottomTabs = pane === 'projects' && projectSelected && _mobileLevel >= 2;
-  if (showBottomTabs) body.classList.add('mobile-bottom-tabs-active');
-  else body.classList.remove('mobile-bottom-tabs-active');
-
-  if (pane === 'projects') {
-    if (_prViewActive) {
-      // Title set by showPRView — just ensure back is shown
-    } else if (_mobileLevel === 2) {
-      setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
-    } else if (_mobileLevel === 1) {
-      setMobileTitle(activeProject.split('/').pop(), true);
-    } else {
-      setMobileTitle('Projects', false);
-    }
-  } else if (pane === 'issues') {
-    if (_issueDetailNumber) {
-      // In issue detail — title set by openIssueDetail, don't overwrite
-    } else if (projectSelected) {
-      setMobileTitle(`${activeProject.split('/').pop()} · Issues`, true);
-    } else {
-      setMobileTitle('Issues', true);
-    }
-  } else if (pane === 'chat') {
-    if (!document.getElementById('pane-chat')?.classList.contains('chat-view-open')) {
-      setMobileTitle('Chat', true);
-    }
-  } else {
-    const paneNames = { jobs: 'Jobs', gateway: 'Gateway', crons: 'Crons', triage: 'Triage', costs: 'Costs', worktrees: 'Worktrees', settings: 'Settings' };
-    setMobileTitle(paneNames[pane] || 'ForgeBot', true);
-  }
-
-  // Sync the context-sensitive filter bar
+  _updateNavMobileChrome();
   _syncMobileFilterBar();
 }
 
@@ -1712,6 +1598,295 @@ function _dismissTooltips() {
   if (typeof _refTooltipHideTimer !== 'undefined') clearTimeout(_refTooltipHideTimer);
   if (typeof _refTooltipLink !== 'undefined') _refTooltipLink = null;
 }
+
+// ══════════════════════════════════════════════════════════════
+// ── Unified navigation — navigateTo / navigateBack ────────────
+// ══════════════════════════════════════════════════════════════
+
+// Content-element selectors: on mobile use the rail screens, desktop uses proj-content.
+function _listContentEl()   { return isMobile() ? document.getElementById('mobile-proj-content')  : document.getElementById('proj-content'); }
+function _detailContentEl() { return isMobile() ? document.getElementById('mobile-proj-detail')   : document.getElementById('proj-content'); }
+
+/**
+ * Navigate to a section.
+ * @param {string} section  'hub'|'prs'|'pr'|'issues'|'issue'|'sessions'|'session'|'jobs'
+ * @param {string} repo     'owner/repo'
+ * @param {number|string|null} id  PR number, issue number, session ID or null
+ * @param {boolean} animate  Animate the slide transition (mobile)
+ */
+async function navigateTo(section, repo, id = null, animate = true) {
+  _nav = { section, repo: repo || '', id, title: null };
+  if (repo && repo !== '__all__') activeProject = repo;
+
+  _updateNavHash();
+  await _updateNavContent(animate);
+  _updateNavMobileChrome();
+}
+
+/**
+ * Go back one level in the navigation hierarchy.
+ */
+function navigateBack() {
+  const { section, repo } = _nav;
+  switch (section) {
+    case 'pr':
+    case 'issue':
+    case 'session':
+      // Detail → List
+      navigateTo(section.endsWith('s') ? section : section + 's', repo);
+      break;
+    case 'prs':
+    case 'issues':
+    case 'sessions':
+    case 'jobs':
+      // List → Hub
+      navigateTo('hub', repo);
+      break;
+    case 'hub':
+      // Hub → Project list (L0)
+      _selectProjectMobile('__all__');
+      break;
+    default:
+      navigateTo('hub', repo);
+  }
+}
+
+/** Dispatch navigation to the right renderer and mobile slide level. */
+async function _updateNavContent(animate = true) {
+  const { section, repo, id } = _nav;
+
+  // Ensure the projects pane is active for all project sections
+  _ensureProjectsPane(true);
+
+  if (isMobile()) {
+    const level = _NAV_LEVEL[section] ?? 2;
+    _slideTo(level, animate);
+  }
+
+  switch (section) {
+    case 'hub':
+      renderMobileProjectHub(repo);
+      break;
+
+    case 'prs': {
+      renderProjectTabs();
+      const listEl = _listContentEl();
+      if (listEl) listEl.innerHTML = '';
+      renderProjectPRs();
+      break;
+    }
+
+    case 'pr': {
+      _dismissTooltips();
+      const detEl = _detailContentEl();
+      if (detEl) detEl.innerHTML = `<div class="chat-empty">Loading PR…</div>`;
+      setMobileTitle(`#${id}`, true, repo);
+      const pr = await api(`/pr/${repo}/${id}`);
+      if (pr.error) {
+        window.open(`https://github.com/${repo}/issues/${id}`, '_blank');
+        navigateTo('prs', repo);
+        return;
+      }
+      if (detEl) detEl.innerHTML = renderPRView(pr);
+      if (pr.title) { _nav.title = pr.title; setMobileTitle(pr.title, true, repo); }
+      if (!isMobile() && pr.title) {
+        // Desktop: inject a back button at the top of proj-content
+        const backBar = `<div class="proj-detail-back-bar">
+          <button onclick="navigateTo('prs','${escHtml(repo)}')" class="proj-back-btn">← PRs</button>
+          <span class="proj-detail-back-title">${escHtml(pr.title)}</span>
+        </div>`;
+        if (detEl) detEl.innerHTML = backBar + detEl.innerHTML;
+      }
+      break;
+    }
+
+    case 'issues': {
+      renderProjectTabs();
+      _issuesRepo = repo;
+      const listEl = _listContentEl();
+      if (!isMobile()) {
+        // Desktop: render issue list directly into proj-content
+        if (listEl) listEl.innerHTML = '<div class="chat-empty">Loading issues…</div>';
+        if (!_issuesPaneInited) {
+          await initIssuesPane();
+        } else {
+          if (!_issuesData[repo]) { await loadIssues(); }
+          else { _renderIssuesInto(listEl); }
+        }
+      } else {
+        await _mobileRenderIssueList();
+      }
+      break;
+    }
+
+    case 'issue': {
+      _dismissTooltips();
+      const detEl = _detailContentEl();
+      if (detEl) detEl.innerHTML = '<div class="chat-empty">Loading…</div>';
+      setMobileTitle(`#${id}`, true, repo);
+      try {
+        const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${id}`);
+        const html = `<div class="issue-detail-body">${renderIssueDetailContent(data)}</div>`;
+        if (data.title) { _nav.title = data.title; setMobileTitle(data.title, true, repo); }
+        if (!isMobile()) {
+          const backBar = `<div class="proj-detail-back-bar">
+            <button onclick="navigateTo('issues','${escHtml(repo)}')" class="proj-back-btn">← Issues</button>
+            <span class="proj-detail-back-title">${data.title ? escHtml(data.title) : `#${id}`}</span>
+          </div>`;
+          if (detEl) detEl.innerHTML = backBar + html;
+        } else {
+          if (detEl) detEl.innerHTML = html;
+        }
+      } catch(e) {
+        if (detEl) detEl.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
+      }
+      break;
+    }
+
+    case 'sessions': {
+      renderProjectTabs();
+      const listEl = _listContentEl();
+      if (listEl) {
+        const repoSessions = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo));
+        if (!repoSessions.length) {
+          listEl.innerHTML = '<div class="chat-empty">No sessions for this repo.</div>';
+        } else {
+          listEl.innerHTML = repoSessions.map(s => _renderSessionCard(s, repo)).join('');
+        }
+      }
+      break;
+    }
+
+    case 'session': {
+      // Open session in the chat pane — sessions are complex, delegate
+      if (id) {
+        selectSession(id);
+        const tabEl = document.querySelector('[data-pane="chat"]');
+        if (tabEl) switchMainTab(tabEl, true);
+      }
+      break;
+    }
+
+    case 'jobs': {
+      renderProjectTabs();
+      const listEl = _listContentEl();
+      if (listEl) {
+        const repoJobs = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo));
+        if (!repoJobs.length) {
+          listEl.innerHTML = '<div class="chat-empty">No jobs for this repo.</div>';
+        } else {
+          listEl.innerHTML = `<table class="jobs-table"><thead><tr>
+            <th>#</th><th>Type</th><th>Status</th><th>Created</th>
+          </tr></thead><tbody>${repoJobs.map(j => `<tr>
+            <td>${j.id}</td><td>${escHtml(j.type||'')}</td>
+            <td><span class="status-dot ${j.status}"></span>${escHtml(j.status||'')}</td>
+            <td style="font-size:.72rem;color:var(--fg3)">${formatAge(j.created_at)}</td>
+          </tr>`).join('')}</tbody></table>`;
+        }
+      }
+      break;
+    }
+  }
+}
+
+/** Minimal session card for the in-project sessions list. */
+function _renderSessionCard(s, repo) {
+  const age = formatAge(s.updated_at || s.created_at);
+  const dot = `<span class="status-dot ${s.status}"></span>`;
+  return `<div class="pr-card" onclick="navigateTo('session','${escHtml(repo)}','${s.id}')" style="cursor:pointer">
+    <div class="pr-card-header">
+      ${dot}<span class="type-badge ${escHtml(s.type||'')}">${escHtml(s.type||'manual')}</span>
+      <span style="margin-left:auto;font-size:.72rem;color:var(--fg3)">${age}</span>
+    </div>
+    <div style="font-size:.8rem;padding:.25rem 0">${escHtml((s.prompt||'').slice(0,120))}</div>
+  </div>`;
+}
+
+/** Render filtered issues into an arbitrary element (desktop issues-in-proj-content). */
+function _renderIssuesInto(el) {
+  if (!el) return;
+  const st = _getItemsState(_issuesRepo, 'issue');
+  const issues = st.items;
+  if (!issues.length) { el.innerHTML = '<div class="chat-empty">No issues found.</div>'; return; }
+  el.innerHTML = issues.map(i => renderIssueCard(i)).join('');
+  if (st.has_more) {
+    const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
+    _makeInfiniteScrollSentinel(el, el, async () => {
+      await loadItemsPage(_issuesRepo, 'issue', { append: true, state });
+      _renderIssuesInto(el);
+    });
+  }
+}
+
+/** Update the URL hash from _nav state. */
+function _updateNavHash() {
+  const { section, repo, id } = _nav;
+  let hash;
+  if (!repo) {
+    hash = section === 'prs' ? '' : section;
+  } else {
+    switch (section) {
+      case 'hub':      hash = repo; break;
+      case 'prs':      hash = `${repo}/prs`; break;
+      case 'pr':       hash = `${repo}/prs/${id}`; break;
+      case 'issues':   hash = `${repo}/issues`; break;
+      case 'issue':    hash = `${repo}/issues/${id}`; break;
+      case 'sessions': hash = `${repo}/sessions`; break;
+      case 'session':  hash = `${repo}/sessions/${id}`; break;
+      case 'jobs':     hash = `${repo}/jobs`; break;
+      default:         hash = repo;
+    }
+  }
+  if (hash === _lastHash) return;
+  _lastHash = hash;
+  history.pushState(null, '', hash ? '#' + hash : location.pathname);
+}
+
+/** Update topbar title, back button, bottom tabs from _nav. */
+function _updateNavMobileChrome() {
+  if (!isMobile()) return;
+  const { section, repo, id } = _nav;
+  const short = repo ? repo.split('/').pop() : '';
+
+  switch (section) {
+    case 'hub':
+      setMobileTitle(short || 'Projects', true);
+      break;
+    case 'prs':
+      if (!repo) {
+        setMobileTitle('Projects', false);
+      } else {
+        setMobileTitle(short + ' · PRs', true);
+        _syncMobileFilterBar();
+      }
+      break;
+    case 'pr':
+      setMobileTitle(_nav.title || `#${id}`, true, repo);
+      break;
+    case 'issues':
+      setMobileTitle(short + ' · Issues', true, repo);
+      _syncMobileFilterBar();
+      break;
+    case 'issue':
+      setMobileTitle(_nav.title || `#${id}`, true, repo);
+      break;
+    case 'sessions':
+      setMobileTitle(short + ' · Sessions', true);
+      break;
+    case 'session':
+      setMobileTitle('Session', true, repo);
+      break;
+    case 'jobs':
+      setMobileTitle(short + ' · Jobs', true);
+      break;
+  }
+
+  // Bottom tabs: show at L2 (list level) for prs/issues/sessions
+  const showBottomTabs = ['prs','issues','sessions'].includes(section) && !!repo;
+  document.body.classList.toggle('mobile-bottom-tabs-active', showBottomTabs);
+}
+
+// ══════════════════════════════════════════════════════════════
 
 function switchMainTab(el, skipHash) {
   // Dismiss any open tooltips immediately on page change
@@ -1747,23 +1922,21 @@ function switchMainTab(el, skipHash) {
 }
 
 let _lastHash = '';
+
+// updateHash: legacy shim — now derives hash from _nav via _updateNavHash.
+// Kept for call sites in non-project panes (chat, jobs, etc.) that still set hash directly.
 function updateHash() {
   const tab = document.querySelector('.main-tab.active')?.dataset?.pane || 'projects';
-  let hash;
 
+  // Project pane: delegate to _updateNavHash which reads _nav
   if (tab === 'projects') {
-    if (!activeProject || activeProject === '__all__') {
-      hash = '';  // bare # = projects root
-    } else if (_prViewActive) {
-      return; // showPRView manages its own hash
-    } else if (!isMobile() || _mobileLevel === 2) {
-      hash = `${activeProject}/prs`;
-    } else if (isMobile() && _mobileLevel === 1) {
-      hash = activeProject;
-    } else {
-      hash = '';
-    }
-  } else if (tab === 'chat') {
+    _updateNavHash();
+    return;
+  }
+
+  // Non-project panes: build hash directly (unchanged logic)
+  let hash;
+  if (tab === 'chat') {
     if (currentSession) {
       hash = `chat/${currentSession.id}`;
     } else if (activeProject && activeProject !== '__all__') {
@@ -1774,17 +1947,12 @@ function updateHash() {
   } else if (tab === 'jobs') {
     hash = activeProject && activeProject !== '__all__' ? `${activeProject}/jobs` : 'jobs';
   } else if (tab === 'issues') {
-    if (_issueDetailNumber) {
-      hash = `${_issueDetailRepo || _issuesRepo}/issues/${_issueDetailNumber}`;
-    } else if (_issuesRepo) {
-      hash = `${_issuesRepo}/issues`;
-    } else {
-      hash = 'issues';
-    }
+    // issues pane is now inside proj-content; keep old hash for backward compat
+    if (_issuesRepo) hash = `${_issuesRepo}/issues`;
+    else hash = 'issues';
   } else {
     hash = tab;
   }
-
   if (hash === _lastHash) return;
   _lastHash = hash;
   history.pushState(null, '', hash ? '#' + hash : location.pathname);
@@ -1814,72 +1982,28 @@ function restoreFromHash() {
   if (_isRepoPath(parts)) {
     const repo = `${parts[0]}/${parts[1]}`;
     const section = parts[2]; // 'prs' | 'issues' | 'sessions' | 'jobs' | undefined
-    const id = parts[3] ? parseInt(parts[3], 10) : 0;
+    const rawId = parts[3];
+    const id = rawId ? (isNaN(rawId) ? rawId : parseInt(rawId, 10)) : null;
 
     activeProject = repo;
-    _prViewActive = false;
 
     if (section === 'prs' && id) {
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      if (isMobile()) { _slideTo(2, false); }
-      showPRView(repo, id);
+      navigateTo('pr', repo, id, false);
     } else if (section === 'prs') {
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      renderProjectPRs();
-      if (isMobile()) {
-        renderMobileProjectHub(repo);
-        _slideTo(2, false);
-        setMobileTitle(repo.split('/').pop() + ' · PRs', true);
-      }
-      _syncMobileState();
+      navigateTo('prs', repo, null, false);
+    } else if (section === 'issues' && id) {
+      navigateTo('issue', repo, id, false);
     } else if (section === 'issues') {
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      if (isMobile()) { renderMobileProjectHub(repo); _slideTo(1, false); }
-      const tabEl = document.querySelector('[data-pane="issues"]');
-      if (tabEl) switchMainTab(tabEl, true);
-      const tryRestore = async () => {
-        if (_issuesPaneReady) await _issuesPaneReady;
-        if (_issuesRepos.some(r => r.repo === repo)) {
-          if (_issuesRepo !== repo) { _issuesRepo = repo; renderIssueRepoTabs(); await loadIssues(); }
-          if (id) openIssueDetail(repo, id, `#${id}`);
-          else if (_issueDetailNumber) closeIssueDetail();
-        }
-      };
-      tryRestore();
+      navigateTo('issues', repo, null, false);
+    } else if (section === 'sessions' && id) {
+      navigateTo('session', repo, id, false);
     } else if (section === 'sessions') {
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      if (isMobile()) {
-        renderMobileProjectHub(repo);
-        _slideTo(1, false);
-        setMobileTitle(repo.split('/').pop(), true);
-      }
-      const tabEl = document.querySelector('[data-pane="chat"]');
-      if (tabEl) switchMainTab(tabEl, true);
+      navigateTo('sessions', repo, null, false);
     } else if (section === 'jobs') {
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      if (isMobile()) {
-        renderMobileProjectHub(repo);
-        _slideTo(1, false);
-        setMobileTitle(repo.split('/').pop(), true);
-      }
-      const tabEl = document.querySelector('[data-pane="jobs"]');
-      if (tabEl) switchMainTab(tabEl, true);
+      navigateTo('jobs', repo, null, false);
     } else {
-      // #owner/repo — project hub (L1)
-      _ensureProjectsPane(true);
-      renderProjectTabs();
-      renderProjectPRs();
-      if (isMobile()) {
-        renderMobileProjectHub(repo);
-        _slideTo(1, false);
-        setMobileTitle(repo.split('/').pop(), true);
-      }
-      _syncMobileState();
+      // #owner/repo — project hub
+      navigateTo('hub', repo, null, false);
     }
     return;
   }
@@ -1900,16 +2024,7 @@ function _navigateToProjectList() {
   if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
     switchMainTab(tabEl, true);
   }
-  activeProject = '__all__';
-  _prViewActive = false;
-  renderProjectTabs();
-  renderProjectPRs();
-  if (isMobile()) {
-    renderMobileProjectList();
-    _slideTo(0, false);
-    setMobileTitle('Projects', false);
-  }
-  _syncMobileState();
+  _selectProjectMobile('__all__');
 }
 
 function _ensureProjectsPane(skipHash) {
@@ -2340,7 +2455,7 @@ document.addEventListener('click', async (e) => {
     if (ref && !ref.error) { ref.repo = repo; _refTooltipCache[cacheKey] = ref; }
   }
   if (ref && ref.type === 'issue') {
-    openIssueDetail(repo, number, `#${number}`);
+    openIssueDetail(repo, number);
   } else {
     // PR (or unknown — showPRView falls back to GitHub on 404)
     showPRView(repo, number);
@@ -2349,7 +2464,7 @@ document.addEventListener('click', async (e) => {
 let projectsData = [];
 let activeProject = '__all__';
 let expandedPR = null;
-let _prViewActive = false;  // true while a PR detail is shown in proj-content
+let _prViewActive = false;  // DEPRECATED: use _nav.section === 'pr' — kept for call sites not yet migrated
 function currentPRView() {
   const m = location.hash.match(/^#([^/]+\/[^/]+)\/prs\/(\d+)/);
   return m ? { repo: m[1], number: parseInt(m[2], 10) } : null;
@@ -2359,9 +2474,9 @@ async function loadProjects() {
   projectsData = await api('/projects');
   renderProjectTabs();
   renderProjectPRs();
-  // On mobile: init the slide rail and render the project list
+  // On mobile: init the slide rail and render the project list at L0
   if (isMobile()) {
-    if (_mobileLevel === 0) {
+    if (_nav.section === 'prs' && !_nav.repo) {
       renderMobileProjectList();
       _slideTo(0, false);
     }
@@ -2418,7 +2533,7 @@ function renderProjectTabs() {
 
 function selectProject(name) {
   _dismissTooltips();
-  _prViewActive = false;
+  if (_nav.section === 'pr') _nav = { section: 'prs', repo: name, id: null };
   activeProject = name;
   _prsShown = 50;  // reset paging when project changes
   renderProjectTabs();
@@ -2529,9 +2644,8 @@ function _projContentEl() {
 }
 
 function renderProjectPRs() {
-  if (_prViewActive) return;
-  const el = _projContentEl();
-  if (el) el.scrollTop = 0;   // reset before injecting new content
+  if (_nav.section === 'pr') return;  // don't clobber detail view
+  const el = _listContentEl();
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'
     ? projectsData.reduce((s, p) => s + (p.loading||0), 0)
@@ -2885,36 +2999,26 @@ function togglePR(key) {
 }
 
 async function showPRView(repo, number, refresh) {
-  _dismissTooltips();
-  _prViewActive = true;
-  const hash = `${repo}/prs/${number}`;
-  if (_lastHash !== hash) { _lastHash = hash; history.pushState(null, '', '#' + hash); }
-  if (isMobile()) _slideTo(2);
-  const el = _projContentEl();
-  el.innerHTML = `<div class="chat-empty">${refresh ? 'Refreshing' : 'Loading'} PR...</div>`;
-  setMobileTitle(`#${number}`, true, repo);
-  _syncMobileState();
-  const pr = await api(`/pr/${repo}/${number}${refresh ? '?refresh=1' : ''}`);
-  if (pr.error) {
-    window.open(`https://github.com/${repo}/issues/${number}`, '_blank');
-    closePRView();
+  if (refresh) {
+    // Force a refresh: clear cache signal via query param — navigateTo handles the rest
+    _dismissTooltips();
+    const detEl = _detailContentEl();
+    if (detEl) detEl.innerHTML = '<div class="chat-empty">Refreshing PR…</div>';
+    _nav = { section: 'pr', repo, id: number };
+    _updateNavHash();
+    if (isMobile()) _slideTo(3);
+    const pr = await api(`/pr/${repo}/${number}?refresh=1`);
+    if (pr.error) { window.open(`https://github.com/${repo}/issues/${number}`, '_blank'); navigateTo('prs', repo); return; }
+    if (detEl) detEl.innerHTML = renderPRView(pr);
+    if (pr.title) { _nav.title = pr.title; setMobileTitle(pr.title, true, repo); }
+    _updateNavMobileChrome();
     return;
   }
-  el.innerHTML = renderPRView(pr);
-  if (isMobile()) setMobileTitle(pr.title || `#${number}`, true, repo);
+  navigateTo('pr', repo, number);
 }
 
 function closePRView() {
-  _prViewActive = false;
-  const hash = activeProject && activeProject !== '__all__' ? `${activeProject}/prs` : '';
-  _lastHash = hash;
-  history.pushState(null, '', hash ? '#' + hash : location.pathname);
-  renderProjectPRs();
-  if (isMobile()) {
-    _slideTo(2);
-    setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
-  }
-  _syncMobileState();
+  navigateTo('prs', _nav.repo || activeProject);
 }
 
 function renderReviewThreads(threads, repo) {
@@ -5123,13 +5227,54 @@ setInterval(updateHeaderStats, 5000);
 // Issues Pane
 // =========================================================
 
-let _issuesData = {};           // repo -> [{...}]
+let _issuesData = {};           // repo -> [{...}]  (first page, kept for compat)
 let _issuesRepo = '';           // currently selected repo
 let _issuesRepos = [];          // all repos from projects
 let _issuesPaneInited = false;
 let _issuesJobBadges = {};      // issue_url -> {job_id, status}
 let _issueViewMode = 'table';   // 'cards' | 'table'
-let _issuesShown = 50;          // client-side paging: items rendered so far
+let _issuesShown = 50;          // DEPRECATED: kept for renderIssues compat
+
+// Server-side pagination state: repo -> type -> {items, next_cursor, has_more, loading}
+let _itemsPages = {};
+
+function _getItemsState(repo, type) {
+  if (!_itemsPages[repo]) _itemsPages[repo] = {};
+  if (!_itemsPages[repo][type]) _itemsPages[repo][type] = { items: [], next_cursor: null, has_more: false, loading: false };
+  return _itemsPages[repo][type];
+}
+
+/** Load one page of items (issues or PRs) from /api/items. append=true for infinite scroll. */
+async function loadItemsPage(repo, type, { append = false, state = 'OPEN', label = '' } = {}) {
+  const st = _getItemsState(repo, type);
+  if (st.loading) return;
+  if (append && !st.has_more) return;
+  st.loading = true;
+
+  const cursor = append ? (st.next_cursor || null) : null;
+  if (!append) {
+    // Reset for a fresh load
+    st.items = [];
+    st.next_cursor = null;
+    st.has_more = false;
+  }
+
+  const qs = new URLSearchParams({ repo, type, state, limit: '50' });
+  if (cursor) qs.set('cursor', cursor);
+  if (label) qs.set('label', label);
+  try {
+    const data = await api('/items?' + qs.toString());
+    st.items = append ? [...st.items, ...(data.items || [])] : (data.items || []);
+    st.next_cursor = data.next_cursor || null;
+    st.has_more = !!data.has_more;
+    // Sync legacy _issuesData for compat (renderIssueRepoTabs counts, etc.)
+    if (type === 'issue') _issuesData[repo] = st.items;
+  } catch(e) {
+    console.warn('loadItemsPage error', e);
+  } finally {
+    st.loading = false;
+  }
+}
 
 let _issuesPaneReady = null;   // Promise resolved when initIssuesPane finishes
 
@@ -5200,21 +5345,20 @@ async function selectIssuesRepo(repo) {
 
 async function loadIssues(force = false) {
   if (!_issuesRepo) return;
-  _issuesShown = 50;  // reset client-side page on fresh load
   const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
   const el = document.getElementById('issues-content');
   if (el) el.innerHTML = '<div class="chat-empty">Loading issues…</div>';
-  try {
-    const qs = `repo=${encodeURIComponent(_issuesRepo)}&state=${state}${force ? '&fresh=1' : ''}`;
-    const data = await api(`/issues?${qs}`);
-    _issuesData[_issuesRepo] = data.issues || [];
-    // Also refresh any active job badges for this repo
-    await _refreshIssueJobBadges();
-    renderIssueRepoTabs();  // update counts in tabs
-    renderIssues();
-  } catch(e) {
-    if (el) el.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error loading issues: ${escHtml(String(e))}</div>`;
+
+  // If force, invalidate cached state so we refetch from scratch
+  if (force && _itemsPages[_issuesRepo]) {
+    delete _itemsPages[_issuesRepo]['issue'];
   }
+
+  await loadItemsPage(_issuesRepo, 'issue', { append: false, state });
+  // Also refresh any active job badges for this repo
+  await _refreshIssueJobBadges();
+  renderIssueRepoTabs();  // update counts in tabs
+  renderIssues();
 }
 
 async function _refreshIssueJobBadges() {
@@ -5242,8 +5386,10 @@ _colFilterCallbacks[_ISSUE_TABLE_ID] = () => renderIssues();
 function renderIssues() {
   const el = document.getElementById('issues-content');
   if (!el) return;
-  let issues = _issuesData[_issuesRepo] || [];
+  const st = _getItemsState(_issuesRepo, 'issue');
+  let issues = st.items;
   if (!issues.length) {
+    if (st.loading) return;  // still loading, don't flash "no issues"
     el.innerHTML = '<div class="chat-empty">No issues found.</div>';
     return;
   }
@@ -5282,20 +5428,19 @@ function renderIssues() {
     return;
   }
 
-  // Client-side paging: render only _issuesShown items
-  const page = issues.slice(0, _issuesShown);
-  const hasMore = issues.length > _issuesShown;
-
   if (_issueViewMode === 'table' && window.innerWidth >= 700) {
-    el.innerHTML = renderIssueTable(page);
+    el.innerHTML = renderIssueTable(issues);
   } else {
-    el.innerHTML = page.map(issue => renderIssueCard(issue)).join('');
+    el.innerHTML = issues.map(issue => renderIssueCard(issue)).join('');
   }
 
-  // Infinite scroll sentinel
-  if (hasMore) {
-    _makeInfiniteScrollSentinel(el, el, () => {
-      _issuesShown += 50;
+  // Infinite scroll sentinel — triggers a real server-side fetch for the next page
+  if (st.has_more) {
+    const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
+    _makeInfiniteScrollSentinel(el, el, async () => {
+      await loadItemsPage(_issuesRepo, 'issue', { append: true, state });
+      await _refreshIssueJobBadges();
+      renderIssueRepoTabs();
       renderIssues();
     });
   }
@@ -5354,11 +5499,11 @@ function renderIssueTable(issues) {
 
     return `<tr>
       <td style="font-family:var(--mono);font-size:.72rem;color:var(--fg3);white-space:nowrap">
-        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
+        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
       </td>
       <td><span class="issue-state-badge ${stateClass}">${stateLabel}</span></td>
       <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" class="issue-title" style="font-size:.82rem" title="View details">${escHtml(issue.title)}</a>
+        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" class="issue-title" style="font-size:.82rem" title="View details">${escHtml(issue.title)}</a>
       </td>
       <td><div class="issue-labels">${labelsHtml}</div></td>
       <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${escHtml(issue.author || '')}</td>
@@ -5420,13 +5565,13 @@ function renderIssueCard(issue) {
 
   return `<div class="issue-card" id="issue-card-${issue.number}">
   <div class="issue-header">
-    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false">#${issue.number}</a>
+    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false">#${issue.number}</a>
     <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
     <span class="card-author">${escHtml(issue.author || '?')}</span>
     <span class="card-age">${escHtml(age)}</span>
     ${labelsHtml ? `<span class="issue-labels">${labelsHtml}</span>` : ''}
   </div>
-  <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" title="View details">${escHtml(issue.title)}</a>
+  <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" title="View details">${escHtml(issue.title)}</a>
   ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
   <div class="issue-meta">
     ${issue.comments ? `<span title="Comments">💬 ${issue.comments}</span>` : ''}
@@ -5455,8 +5600,8 @@ function _contrastColor(hex) {
 // Issue detail panel
 // ---------------------------------------------------------------------------
 
-let _issueDetailRepo = '';
-let _issueDetailNumber = 0;
+let _issueDetailRepo = '';    // DEPRECATED: use _nav.repo — kept for renderIssueDetailContent
+let _issueDetailNumber = 0;   // DEPRECATED: use _nav.id  — kept for renderIssueDetailContent
 
 function _renderMarkdown(text, repo) {
   // Minimal markdown: headings, bold, code blocks, inline code, ref links
@@ -5473,52 +5618,17 @@ function _renderMarkdown(text, repo) {
       (_, n) => repo ? `<a href="#ref/${repo}/${n}" title="#${n}">#${n}</a>` : `#${n}`);
 }
 
-async function openIssueDetail(repo, number, title) {
-  _dismissTooltips();
-  _issueDetailRepo = repo;
-  _issueDetailNumber = number;
-
-  const panel = document.getElementById('issue-detail-panel');
-  const body  = document.getElementById('issue-detail-body');
-  const backTitle = document.getElementById('issue-detail-back-title');
-  const split = document.getElementById('issues-split');
-
-  if (backTitle) backTitle.textContent = `#${number} ${title || ''}`;
-  if (body) body.innerHTML = '<div class="chat-empty">Loading…</div>';
-  panel.style.display = 'flex';
-  split.classList.add('detail-open');
-  // Mobile: title = issue title (truncated), subtitle = repo
-  setMobileTitle(title || `#${number}`, true, _issueDetailRepo);
-  if (isMobile()) {
-    _setMobileFilterBar(null);
-    window.scrollTo(0, 0);
-    document.body.scrollTop = 0;
-  }
-  updateHash();
-
-  try {
-    const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${number}`);
-    if (body) body.innerHTML = renderIssueDetailContent(data);
-    // Update title with actual issue title once loaded
-    if (data.title) setMobileTitle(data.title, true, _issueDetailRepo);
-  } catch(e) {
-    if (body) body.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
-  }
+async function openIssueDetail(repo, number) {
+  navigateTo('issue', repo, number);
 }
 
 function closeIssueDetail() {
-  const panel = document.getElementById('issue-detail-panel');
-  const split = document.getElementById('issues-split');
-  panel.style.display = 'none';
-  split.classList.remove('detail-open');
-  _issueDetailRepo = '';
-  _issueDetailNumber = 0;
-  if (isMobile()) { window.scrollTo(0, 0); document.body.scrollTop = 0; }
-  _syncMobileState();
-  updateHash();
+  navigateTo('issues', _nav.repo || _issuesRepo);
 }
 
 function renderIssueDetailContent(issue) {
+  // Resolve repo from _nav (new) or fall back to deprecated _issueDetailRepo
+  const _repo = _nav.repo || _issueDetailRepo;
   const stateClass = issue.state === 'OPEN' ? 'issue-state-open' : 'issue-state-closed';
   const stateLabel = issue.state === 'OPEN' ? 'Open' : 'Closed';
   const age = formatAge(new Date(issue.updated_at).getTime() / 1000);
@@ -5535,7 +5645,7 @@ function renderIssueDetailContent(issue) {
   const bodyHtml = issue.body
     ? `<div>
         <div class="issue-detail-section-title">Description</div>
-        <div class="issue-detail-markdown">${renderGFM(issue.body, _issueDetailRepo)}</div>
+        <div class="issue-detail-markdown">${renderGFM(issue.body, _repo)}</div>
        </div>`
     : '';
 
@@ -5550,14 +5660,14 @@ function renderIssueDetailContent(issue) {
               <span>${escHtml(cAge)}</span>
               <a href="${escHtml(c.url)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-size:.7rem">↗</a>
             </div>
-            <div class="issue-comment-body">${renderGFM(c.body, _issueDetailRepo)}</div>
+            <div class="issue-comment-body">${renderGFM(c.body, _repo)}</div>
           </div>`;
         }).join('')}
        </div>`
     : '';
 
-  const repoShort = _issueDetailRepo.split('/').pop();
-  const repoOrg   = _issueDetailRepo.split('/')[0];
+  const repoShort = _repo.split('/').pop();
+  const repoOrg   = _repo.split('/')[0];
 
   return `
     <div class="issue-detail-header">
@@ -5585,9 +5695,48 @@ function renderIssueDetailContent(issue) {
   `;
 }
 
-// Close detail panel on Escape
+// ── Mobile issue list in the slide rail ──────────────────────────────────────
+// Renders the issue list for _issuesRepo into mobile-proj-content (L2).
+// Initialises the issues pane data if not yet done.
+async function _mobileRenderIssueList() {
+  const el = _projContentEl();
+  if (!el) return;
+  el.innerHTML = '<div class="chat-empty">Loading issues…</div>';
+
+  // Ensure pane data is initialised
+  if (!_issuesPaneInited) {
+    await initIssuesPane();   // sets _issuesRepo, _issuesData, etc.
+  } else if (_issuesRepo && !_issuesData[_issuesRepo]) {
+    await loadIssues();
+  }
+
+  // Render card list into mobile-proj-content
+  _mobileRenderIssuesToEl(el);
+}
+
+function _mobileRenderIssuesToEl(el) {
+  if (!el) return;
+  const st = _getItemsState(_issuesRepo, 'issue');
+  const issues = st.items;
+  if (!issues.length) {
+    el.innerHTML = '<div class="chat-empty">No issues found.</div>';
+    return;
+  }
+  // Simple card list — no table on mobile
+  el.innerHTML = issues.map(issue => renderIssueCard(issue)).join('');
+  // Infinite scroll: fetch next page from server
+  if (st.has_more) {
+    const state = document.getElementById('issues-state-filter')?.value || 'OPEN';
+    _makeInfiniteScrollSentinel(el, el, async () => {
+      await loadItemsPage(_issuesRepo, 'issue', { append: true, state });
+      _mobileRenderIssuesToEl(el);
+    });
+  }
+}
+
+
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && _issueDetailNumber) closeIssueDetail();
+  if (e.key === 'Escape' && _nav.section === 'issue') closeIssueDetail();
 });
 
 async function issueAction(repo, number, action, title, btn) {
