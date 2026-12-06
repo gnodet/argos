@@ -20,6 +20,13 @@ function _slideTo(level, animate = true) {
     void rail.offsetWidth;
     rail.style.transition = '';
   }
+  // Reset scroll to top on the target screen
+  const screens = ['mobile-project-list', 'mobile-project-hub', 'mobile-proj-content'];
+  const targetId = screens[level];
+  if (targetId) {
+    const el = document.getElementById(targetId);
+    if (el) el.scrollTop = 0;
+  }
   _syncMobileFilterBar();
 }
 
@@ -1683,6 +1690,9 @@ function switchMainTab(el, skipHash) {
   if (pane === 'triage') loadTriageState();
   if (pane === 'worktrees') loadWorktrees();
   if (pane === 'settings') loadSettings();
+  // Reset scroll to top on the activated pane
+  const paneEl = document.getElementById('pane-' + pane);
+  if (paneEl) paneEl.scrollTop = 0;
   // Sync mobile UI (topbar title, bottom-tabs, project-list mode)
   _syncMobileState();
   if (!skipHash) updateHash();
