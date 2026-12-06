@@ -1534,21 +1534,27 @@ document.addEventListener('mouseover', (e) => {
 });
 
 // Click on a #ref/ link navigates internally (PR view or issue detail)
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const link = e.target.closest('a[href^="#ref/"]');
   if (!link) return;
   e.preventDefault();
   const m = link.getAttribute('href').match(/^#ref\/([^/]+\/[^/]+)\/(\d+)$/);
   if (!m) return;
-  const [, repo, number] = m;
+  const [, repo, numStr] = m;
+  const number = parseInt(numStr, 10);
   _dismissTooltips();
   const cacheKey = `${repo}#${number}`;
-  const cached = _refTooltipCache[cacheKey];
-  if (cached && cached.type === 'issue') {
-    openIssueDetail(repo, parseInt(number, 10), `#${number}`);
+  // Use tooltip cache if already populated (from hover), else fetch type via /api/ref/
+  let ref = _refTooltipCache[cacheKey];
+  if (!ref) {
+    try { ref = await api(`/ref/${repo}/${number}`); } catch(_) {}
+    if (ref && !ref.error) { ref.repo = repo; _refTooltipCache[cacheKey] = ref; }
+  }
+  if (ref && ref.type === 'issue') {
+    openIssueDetail(repo, number, `#${number}`);
   } else {
-    // Default to PR view; will fall back to GitHub if not found
-    showPRView(repo, parseInt(number, 10));
+    // PR (or unknown — showPRView falls back to GitHub on 404)
+    showPRView(repo, number);
   }
 });
 let projectsData = [];
