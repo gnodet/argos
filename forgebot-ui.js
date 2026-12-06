@@ -169,7 +169,6 @@ async function loadSessions(reset = true) {
 
 async function loadMoreSessions() {
   if (_sessionLoading || !_sessionHasMore) return;
-  if (_sessionLoading) return;
   _sessionLoading = true;
   try {
     const params = new URLSearchParams({ limit: SESSION_PAGE_SIZE, offset: _sessionOffset });
@@ -406,7 +405,7 @@ function renderChat() {
     </div>`;
   }
   if (s.prompt) {
-    headerHtml += `<div class="msg user"><div class="bubble">${renderGFM(s.prompt, s.repo)}</div>
+    headerHtml += `<div class="msg user"><div class="bubble gfm-content">${renderGFM(s.prompt, s.repo)}</div>
       <span class="msg-time">${s.started_at ? formatTime(s.started_at) : ''}</span></div>`;
   }
 
@@ -436,7 +435,7 @@ function renderEvent(ev, ts) {
     let html = '';
     for (const block of content) {
       if (block.type === 'text') {
-        html += `<div class="msg assistant"><div class="bubble">${renderGFM(block.text, currentSession?.repo)}</div>${timeTag}</div>`;
+        html += `<div class="msg assistant"><div class="bubble gfm-content">${renderGFM(block.text, currentSession?.repo)}</div>${timeTag}</div>`;
       } else if (block.type === 'tool_use') {
         html += renderToolCall(block);
       }
@@ -750,9 +749,11 @@ let _costsFilter = null;
 let _costsDebounce = null;
 
 async function loadCosts() {
-  _costsBase = await api('/costs');
-  _costsFilter = null;
-  renderCosts(_costsBase, null);
+  try {
+    _costsBase = await api('/costs');
+    _costsFilter = null;
+    renderCosts(_costsBase, null);
+  } catch(e) { showToast('Failed to load costs', 'red'); }
 }
 
 function renderCosts(costs, activeFilter) {
@@ -996,10 +997,6 @@ function setJobFilter(f) {
   loadJobs();
 }
 
-function setJobPage(p) {  // kept for backward compat but no longer called by UI
-  jobPage = p;
-  loadJobs();
-}
 
 function formatDuration(seconds) {
   if (!seconds || seconds < 0) return '—';
@@ -1138,7 +1135,7 @@ function _renderJobsTable(jobs, totalJobs) {
       <td>${j.session_id ? `<span class="hover-popup"><a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
       <td title="${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''}">${formatAge(j.created_at)}</td>
     </tr>`;
-  }).join('') || '<tr><td colspan="11" style="text-align:center;color:var(--fg3);padding:2rem">No jobs</td></tr>';
+  }).join('') || '<tr><td colspan="11" class="empty-state">No jobs</td></tr>';
 
   // Infinite scroll sentinel (replaces Prev/Next pager)
   const pager = document.getElementById('jobs-pager');
@@ -1577,11 +1574,6 @@ function _syncMobileState() {
   _syncMobileFilterBar();
 }
 
-// Legacy – kept for inline callers that still reference toggleMobileNav
-function toggleMobileNav(e) {
-  e.stopPropagation();
-  // No-op — the old dropdown is replaced by the topbar ⋯ menu
-}
 
 // Close mobile topbar dropdown on outside click
 document.addEventListener('click', () => {
@@ -2050,6 +2042,63 @@ function formatAge(ts) {
   if (s < 86400) return Math.floor(s/3600) + 'h ago';
   return Math.floor(s/86400) + 'd ago';
 }
+
+// --- Shared helper: deduplicate review states per author ---
+function getReviewStates(pr) {
+  const states = {};
+  const decisive = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
+  (pr.reviews||[]).forEach(r => {
+    if (r.author) {
+      if (decisive.has(r.state) || !decisive.has(states[r.author])) states[r.author] = r.state;
+    }
+  });
+  return states;
+}
+
+// --- Shared helper: position tooltip above or below an anchor ---
+function positionTooltip(tooltipEl, anchorRect) {
+  const tt = tooltipEl.getBoundingClientRect();
+  let top = anchorRect.top - tt.height - 8;
+  if (top < 4) top = anchorRect.bottom + 8;
+  let left = anchorRect.left + anchorRect.width / 2 - tt.width / 2;
+  left = Math.max(4, Math.min(left, window.innerWidth - tt.width - 4));
+  tooltipEl.style.top = top + 'px';
+  tooltipEl.style.left = left + 'px';
+}
+
+// --- Shared helper: render pending job cards for a PR ---
+function renderPendingJobs(pjobs) {
+  if (!pjobs || !pjobs.length) return '';
+  return pjobs.map(j =>
+    `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
+      <span class="type-badge ${j.type}">${j.type}</span>
+      <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+      <span style="color:var(--fg3)">${j.signal||''}</span>
+      <span class="status-dot ${j.status}"></span> ${j.status}
+      ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+      <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
+    </div>`
+  ).join('');
+}
+
+// --- Shared helper: render PR action buttons ---
+function renderPRActions(pr, dis) {
+  const repo = pr.repo || '';
+  const babysitting = activeBabysits.has(`${repo}#${pr.number}`);
+  const ciClass = pr.ci || 'none';
+  const threads = (pr.unresolved_threads||[]).length;
+  return `
+    <button class="primary" ${dis} title="Code review: read the diff, post findings as GitHub PR review comments" onclick="prAction('review','${repo}',${pr.number},'${pr.head_ref}')">Review</button>
+    ${babysitting
+      ? `<button title="Stop watching this PR for events" style="background:#d9770633;color:var(--yellow);border-color:var(--yellow)" onclick="stopBabysit('${repo}',${pr.number})">Stop Babysit</button>`
+      : `<button title="Register this PR in the gateway — Claude sessions are auto-created when CI fails, comments arrive, etc." onclick="startBabysit('${repo}',${pr.number},'${pr.head_ref}')">Babysit</button>`
+    }
+    ${ciClass==='failure'?`<button ${dis} title="Investigate the CI failure, fix the code, and push" onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CI_FAILED')">Fix CI</button>`:''}
+    ${pr.mergeable==='CONFLICTING'?`<button ${dis} title="Merge base branch into PR branch to resolve conflicts" onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CONFLICTING')">Resolve Conflicts</button>`:''}
+    ${threads>0?`<button ${dis} title="Read unresolved review comments, address each one, and push fixes" onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CHANGES_REQUESTED')">Address Comments</button>`:''}
+    <button title="Open a session with custom prompt, repo and PR pre-filled" onclick="openPRSession('${repo}',${pr.number},'${pr.head_ref}','${escHtml(pr.title)}')">Custom...</button>`;
+}
+
 function renderMarkdown(text, repo) {
   // Lightweight markdown: code blocks, inline code, bold, links, PR/issue refs
   // Extract code blocks first to protect their newlines from <br> conversion
@@ -2227,13 +2276,7 @@ function _showPRTooltip(pr, anchorRect) {
     ${bodyHtml ? `<div class="pr-tt-body">${bodyHtml}</div>` : ''}
   `;
   _prTooltipEl.style.display = 'block';
-  const tt = _prTooltipEl.getBoundingClientRect();
-  let top = anchorRect.top - tt.height - 8;
-  if (top < 4) top = anchorRect.bottom + 8;
-  let left = anchorRect.left + anchorRect.width / 2 - tt.width / 2;
-  left = Math.max(4, Math.min(left, window.innerWidth - tt.width - 4));
-  _prTooltipEl.style.top = top + 'px';
-  _prTooltipEl.style.left = left + 'px';
+  positionTooltip(_prTooltipEl, anchorRect);
 }
 
 let _prTooltipLink = null;
@@ -2310,13 +2353,7 @@ function _showIssueTooltip(issue, anchorRect) {
     ${bodyPreview ? `<div class="pr-tt-body" style="margin-top:.4rem;font-size:.72rem;color:var(--fg2);white-space:pre-wrap;max-height:120px;overflow:hidden">${escHtml(bodyPreview)}</div>` : ''}
   `;
   _issueTooltipEl.style.display = 'block';
-  const tt = _issueTooltipEl.getBoundingClientRect();
-  let top = anchorRect.top - tt.height - 8;
-  if (top < 4) top = anchorRect.bottom + 8;
-  let left = anchorRect.left + anchorRect.width / 2 - tt.width / 2;
-  left = Math.max(4, Math.min(left, window.innerWidth - tt.width - 4));
-  _issueTooltipEl.style.top = top + 'px';
-  _issueTooltipEl.style.left = left + 'px';
+  positionTooltip(_issueTooltipEl, anchorRect);
 }
 
 function _hideIssueTooltipSoon() {
@@ -2464,24 +2501,24 @@ document.addEventListener('click', async (e) => {
 let projectsData = [];
 let activeProject = '__all__';
 let expandedPR = null;
-let _prViewActive = false;  // DEPRECATED: use _nav.section === 'pr' — kept for call sites not yet migrated
 function currentPRView() {
   const m = location.hash.match(/^#([^/]+\/[^/]+)\/prs\/(\d+)/);
   return m ? { repo: m[1], number: parseInt(m[2], 10) } : null;
 }
 
 async function loadProjects() {
-  projectsData = await api('/projects');
-  renderProjectTabs();
-  renderProjectPRs();
-  // On mobile: init the slide rail and render the project list at L0
-  if (isMobile()) {
-    if (_nav.section === 'prs' && !_nav.repo) {
-      renderMobileProjectList();
-      _slideTo(0, false);
+  try {
+    projectsData = await api('/projects');
+    renderProjectTabs();
+    renderProjectPRs();
+    if (isMobile()) {
+      if (_nav.section === 'prs' && !_nav.repo) {
+        renderMobileProjectList();
+        _slideTo(0, false);
+      }
+      _syncMobileState();
     }
-    _syncMobileState();
-  }
+  } catch(e) { showToast('Failed to load projects', 'red'); }
 }
 
 function renderProjectTabs() {
@@ -2554,8 +2591,6 @@ function getActivePRs() {
   return getAllPRs().filter(pr => pr.repo === activeProject);
 }
 
-function populateFilterDropdowns() {
-}
 
 function getFilteredPRs() {
   let prs = getActivePRs();
@@ -2693,10 +2728,7 @@ function renderPRTable(prs) {
     const updatedAgo = formatAge(new Date(pr.updated_at).getTime()/1000);
     const labels = pr.labels.slice(0, 3).map(l => `<span style="background:#${l.color}22;color:#${l.color};font-size:.6rem;padding:0 4px;border-radius:3px">${escHtml(l.name)}</span>`).join(' ');
 
-    const reviewStates = {};
-    const _ds1 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
-    (pr.reviews||[]).forEach(r => { if(r.author) { if (_ds1.has(r.state) || !_ds1.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
-    const reviewIcons = Object.entries(reviewStates).map(([a,s]) => {
+    const reviewIcons = Object.entries(getReviewStates(pr)).map(([a,s]) => {
       const icon = {APPROVED:'✓',CHANGES_REQUESTED:'✗',COMMENTED:'💬'}[s]||'';
       const color = {APPROVED:'var(--green)',CHANGES_REQUESTED:'var(--red)',COMMENTED:'var(--fg3)'}[s]||'var(--fg3)';
       return icon ? `<span style="color:${color}" title="${a}: ${s}">${icon}</span>` : '';
@@ -2753,10 +2785,7 @@ function renderPRCard(pr) {
   const threads = pr.unresolved_threads?.length || 0;
   const threadsBadge = threads > 0 ? `<span class="pr-threads">${threads} unresolved</span>` : '';
 
-  const reviewStates = {};
-  const _ds2 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
-  (pr.reviews||[]).forEach(r => { if(r.author) { if (_ds2.has(r.state) || !_ds2.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
-  const reviewBadges = Object.entries(reviewStates).map(([a,s]) => {
+  const reviewBadges = Object.entries(getReviewStates(pr)).map(([a,s]) => {
     const icon = {APPROVED:'✓',CHANGES_REQUESTED:'✗',COMMENTED:'💬',PENDING:'⏳',DISMISSED:'—'}[s]||'?';
     const color = {APPROVED:'var(--green)',CHANGES_REQUESTED:'var(--red)',COMMENTED:'var(--fg2)'}[s]||'var(--fg3)';
     return `<span style="color:${color}" title="${a}: ${s}">${icon}${a}</span>`;
@@ -2790,11 +2819,11 @@ function renderPRCard(pr) {
     }).join('');
 
     const commentsHtml = (pr.last_comments||[]).slice(-3).reverse().map(c =>
-      `<div class="pr-comment"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${escHtml(c.body.slice(0,200))}</div>`
+      `<div class="pr-comment gfm-content"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${escHtml(c.body.slice(0,200))}</div>`
     ).join('');
 
     const unresolvedHtml = (pr.unresolved_threads||[]).slice().sort((a,b) => (a.path||'').localeCompare(b.path||'') || (a.line||0)-(b.line||0)).map(t =>
-      `<div class="pr-comment" style="border-left:3px solid var(--orange)"><strong>${escHtml(t.author)}</strong> ${t.path ? `<code>${escHtml(t.path)}${t.line?':'+t.line:''}</code>` : ''}<br>${renderGFM(t.body, pr.repo)}</div>`
+      `<div class="pr-comment gfm-content" style="border-left:3px solid var(--orange)"><strong>${escHtml(t.author)}</strong> ${t.path ? `<code>${escHtml(t.path)}${t.line?':'+t.line:''}</code>` : ''}<br>${renderGFM(t.body, pr.repo)}</div>`
     ).join('');
 
     detailHtml = `<div class="pr-detail">
@@ -2810,16 +2839,7 @@ function renderPRCard(pr) {
   const hasPending = pjobs.length > 0;
   const dis = hasPending ? 'disabled style="opacity:.5;pointer-events:none"' : '';
 
-  const pendingHtml = pjobs.map(j =>
-    `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
-      <span class="type-badge ${j.type}">${j.type}</span>
-      <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
-      <span style="color:var(--fg3)">${j.signal||''}</span>
-      <span class="status-dot ${j.status}"></span> ${j.status}
-      ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
-      <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
-    </div>`
-  ).join('');
+  const pendingHtml = renderPendingJobs(pjobs);
 
   return `<div class="pr-card"${pr._babysitting?' style="border-left:3px solid var(--yellow)"':''}>
     <div class="pr-header">
@@ -2844,15 +2864,7 @@ function renderPRCard(pr) {
     ${sessionHtml}
     ${pendingHtml}
     <div class="pr-actions">
-      <button class="primary" ${dis} title="Code review: read the diff, post findings as GitHub PR review comments" onclick="prAction('review','${pr.repo}',${pr.number},'${pr.head_ref}')">Review</button>
-      ${pr._babysitting
-        ? `<button title="Stop watching this PR for events" style="background:#d9770633;color:var(--yellow);border-color:var(--yellow)" onclick="stopBabysit('${pr.repo}',${pr.number})">Stop Babysit</button>`
-        : `<button title="Register this PR in the gateway — Claude sessions are auto-created when CI fails, comments arrive, etc." onclick="startBabysit('${pr.repo}',${pr.number},'${pr.head_ref}')">Babysit</button>`
-      }
-      ${ciClass==='failure'?`<button ${dis} title="Investigate the CI failure, fix the code, and push" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CI_FAILED')">Fix CI</button>`:''}
-      ${pr.mergeable==='CONFLICTING'?`<button ${dis} title="Merge base branch into PR branch to resolve conflicts" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CONFLICTING')">Resolve Conflicts</button>`:''}
-      ${threads>0?`<button ${dis} title="Read unresolved review comments, address each one, and push fixes" onclick="prAction('babysit','${pr.repo}',${pr.number},'${pr.head_ref}','CHANGES_REQUESTED')">Address Comments</button>`:''}
-      <button title="Open a session with custom prompt, repo and PR pre-filled" onclick="openPRSession('${pr.repo}',${pr.number},'${pr.head_ref}','${escHtml(pr.title)}')">Custom...</button>
+      ${renderPRActions(pr, dis)}
       <span class="hover-popup">
         <button onclick="window.open('${pr.url}','_blank')">GitHub ↗</button>
         <span class="popup-card">${escHtml(pr.url)}</span>
@@ -2920,10 +2932,7 @@ function renderPRStatusBar(pr, compact) {
   </div>`;
 
   // Reviews box
-  const reviewStates = {};
-  const _ds3 = new Set(['APPROVED','CHANGES_REQUESTED','DISMISSED']);
-  (pr.reviews||[]).forEach(r => { if (r.author) { if (_ds3.has(r.state) || !_ds3.has(reviewStates[r.author])) reviewStates[r.author] = r.state; }});
-  const reviewEntries = Object.entries(reviewStates);
+  const reviewEntries = Object.entries(getReviewStates(pr));
   const reviewIcons = { APPROVED: ['✓', 'var(--green)'], CHANGES_REQUESTED: ['✗', 'var(--red)'], COMMENTED: ['💬', 'var(--fg3)'], PENDING: ['⏳', 'var(--fg3)'], DISMISSED: ['—', 'var(--fg3)'] };
   const reviewsHtml = reviewEntries.length ? reviewEntries.map(([author, state]) => {
     const [icon, color] = reviewIcons[state] || ['?', 'var(--fg3)'];
@@ -3161,11 +3170,11 @@ function renderPRView(pr) {
 
   const reviewCommentsHtml = (pr.reviews||[]).filter(r => r.body && r.body.trim()).slice().reverse().map(r => {
     const [icon, color] = ({APPROVED:['✓','var(--green)'],CHANGES_REQUESTED:['✗','var(--red)'],COMMENTED:['💬','var(--fg3)']}[r.state]||['?','var(--fg3)']);
-    return `<div class="pr-comment"><strong>${escHtml(r.author)}</strong> <span style="color:${color}">${icon} ${r.state}</span> <span style="color:var(--fg3)">${r.submitted_at ? formatAge(new Date(r.submitted_at).getTime()/1000) : ''}</span><br>${renderGFM(r.body, repo)}</div>`;
+    return `<div class="pr-comment gfm-content"><strong>${escHtml(r.author)}</strong> <span style="color:${color}">${icon} ${r.state}</span> <span style="color:var(--fg3)">${r.submitted_at ? formatAge(new Date(r.submitted_at).getTime()/1000) : ''}</span><br>${renderGFM(r.body, repo)}</div>`;
   }).join('');
 
   const commentsHtml = (pr.last_comments||[]).slice().reverse().map(c =>
-    `<div class="pr-comment"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${renderGFM(c.body, repo)}</div>`
+    `<div class="pr-comment gfm-content"><strong>${escHtml(c.author)}</strong> <span style="color:var(--fg3)">${formatAge(new Date(c.created_at).getTime()/1000)}</span><br>${renderGFM(c.body, repo)}</div>`
   ).join('');
 
   const reviewThreadsHtml = renderReviewThreads(pr.review_threads || [], repo);
@@ -3183,10 +3192,8 @@ function renderPRView(pr) {
   }).join('') || '<div style="color:var(--fg3);font-size:.78rem">No sessions for this PR</div>';
 
   const bodyHtml = pr.body
-    ? `<div class="pr-view-body">${renderGFM(pr.body, repo)}</div>`
+    ? `<div class="pr-view-body gfm-content">${renderGFM(pr.body, repo)}</div>`
     : '<div style="color:var(--fg3);font-size:.82rem;margin-bottom:1rem"><em>No description provided</em></div>';
-
-  const babysitting = activeBabysits.has(`${repo}#${pr.number}`);
 
   return `
     <div class="pr-view-header">
@@ -3208,25 +3215,9 @@ function renderPRView(pr) {
     </div>
     ${renderPRStatusBar(pr, false)}
 
-    ${pjobs.length ? `<div style="margin-bottom:.5rem">${pjobs.map(j =>
-      `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
-        <span class="type-badge ${j.type}">${j.type}</span>
-        <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
-        <span style="color:var(--fg3)">${j.signal||''}</span>
-        <span class="status-dot ${j.status}"></span> ${j.status}
-        ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
-        <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
-      </div>`).join('')}</div>` : ''}
+    ${pjobs.length ? `<div style="margin-bottom:.5rem">${renderPendingJobs(pjobs)}</div>` : ''}
     <div class="pr-actions" style="margin-bottom:.75rem">
-      <button class="primary" ${dis} onclick="prAction('review','${repo}',${pr.number},'${pr.head_ref}')">Review</button>
-      ${babysitting
-        ? `<button style="background:#d9770633;color:var(--yellow);border-color:var(--yellow)" onclick="stopBabysit('${repo}',${pr.number})">Stop Babysit</button>`
-        : `<button onclick="startBabysit('${repo}',${pr.number},'${pr.head_ref}')">Babysit</button>`
-      }
-      ${ciClass==='failure'?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CI_FAILED')">Fix CI</button>`:''}
-      ${pr.mergeable==='CONFLICTING'?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CONFLICTING')">Resolve Conflicts</button>`:''}
-      ${(pr.unresolved_threads||[]).length>0?`<button ${dis} onclick="prAction('babysit','${repo}',${pr.number},'${pr.head_ref}','CHANGES_REQUESTED')">Address Comments</button>`:''}
-      <button onclick="openPRSession('${repo}',${pr.number},'${pr.head_ref}','${escHtml(pr.title)}')">Custom...</button>
+      ${renderPRActions(pr, dis)}
       ${(() => {
         const noThreads = (pr.unresolved_threads||[]).length === 0;
         const approved = (pr.reviews||[]).some(r => r.state==='APPROVED');
@@ -3513,7 +3504,7 @@ function _renderListenersTable(watches) {
         <button onclick="removeGatewayWatch('${w.repo}',${w.pr},'${w.route}')" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem;margin-left:.25rem" title="Remove this listener">&#10005;</button>
       </td>
     </tr>`;
-  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--fg3);padding:2rem">No listeners registered</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="empty-state">No listeners registered</td></tr>';
 }
 
 async function removeGatewayWatch(repo, pr, route) {
@@ -3582,10 +3573,6 @@ async function loadGwHistory(append = false) {
   }
 }
 
-function setGwHistoryPage(p) {  // kept for backward compat
-  gwHistoryPage = p;
-  loadGwHistory();
-}
 
 function renderGwHistoryTable() {
   const TID = 'gwh';
@@ -3679,7 +3666,7 @@ async function loadWorktrees() {
         <button onclick="removeWorktree(${w.id})" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.82rem;line-height:1" title="Remove worktree"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg></button>
       </td>
     </tr>`;
-  }).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--fg3);padding:2rem">No managed worktrees</td></tr>';
+  }).join('') : '<tr><td colspan="7" class="empty-state">No managed worktrees</td></tr>';
 }
 
 async function removeWorktree(id) {
@@ -3766,8 +3753,10 @@ async function loadSettingsTab(tab) {
 }
 
 async function loadSettings() {
-  [rulesData, promptsData, modelsData] = await Promise.all([api('/rules'), api('/prompts'), api('/models')]);
-  loadSettingsTab(activeSettingsTab);
+  try {
+    [rulesData, promptsData, modelsData] = await Promise.all([api('/rules'), api('/prompts'), api('/models')]);
+    loadSettingsTab(activeSettingsTab);
+  } catch(e) { showToast('Failed to load settings', 'red'); }
 }
 
 function renderPrompts() {
@@ -3801,9 +3790,11 @@ function updateActionBadgeStyles() {
 }
 
 async function loadActions() {
-  actionsData = await api('/actions');
-  updateActionBadgeStyles();
-  if (document.getElementById('stab-actions')?.classList.contains('active')) renderActions();
+  try {
+    actionsData = await api('/actions');
+    updateActionBadgeStyles();
+    if (document.getElementById('stab-actions')?.classList.contains('active')) renderActions();
+  } catch(e) { showToast('Failed to load actions', 'red'); }
 }
 
 function renderActions() {
@@ -4615,7 +4606,10 @@ async function saveEnv() {
 // --- Crons ---
 let cronsData = [];
 async function loadCrons() {
-  const [crons, settings] = await Promise.all([api('/crons'), api('/settings')]);
+  let crons, settings;
+  try {
+    [crons, settings] = await Promise.all([api('/crons'), api('/settings')]);
+  } catch(e) { showToast('Failed to load crons', 'red'); return; }
   cronsData = crons;
   const enabled = crons.filter(c => c.enabled).length;
   const hdr = document.getElementById('cron-header');
@@ -4655,7 +4649,7 @@ async function loadCrons() {
         <button onclick="deleteCron('${escHtml(c.name)}')" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.72rem">Del</button>
       </td>
     </tr>`;
-  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--fg3);padding:2rem">No cron jobs configured</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="empty-state">No cron jobs configured</td></tr>';
 }
 
 let editingCron = null;
@@ -5538,7 +5532,6 @@ function renderIssueCard(issue) {
   // Labels with colors
   const labelsHtml = issue.labels.map(l => {
     const hex = issue.label_colors?.[l] || '888888';
-    const fg = _contrastColor(hex);
     return `<span class="issue-label" style="background:#${hex}22;color:#${hex};border-color:#${hex}44" title="${escHtml(l)}">${escHtml(l)}</span>`;
   }).join('');
 
@@ -5588,14 +5581,6 @@ function renderIssueCard(issue) {
 </div>`;
 }
 
-function _contrastColor(hex) {
-  // Simple contrast: white or dark based on luminance
-  const r = parseInt(hex.slice(0,2), 16);
-  const g = parseInt(hex.slice(2,4), 16);
-  const b = parseInt(hex.slice(4,6), 16);
-  return (r * 299 + g * 587 + b * 114) / 1000 > 128 ? '#0f172a' : '#f8fafc';
-}
-
 // ---------------------------------------------------------------------------
 // Issue detail panel
 // ---------------------------------------------------------------------------
@@ -5603,20 +5588,6 @@ function _contrastColor(hex) {
 let _issueDetailRepo = '';    // DEPRECATED: use _nav.repo — kept for renderIssueDetailContent
 let _issueDetailNumber = 0;   // DEPRECATED: use _nav.id  — kept for renderIssueDetailContent
 
-function _renderMarkdown(text, repo) {
-  // Minimal markdown: headings, bold, code blocks, inline code, ref links
-  if (!text) return '';
-  return escHtml(text)
-    .replace(/^#{1,6} (.+)$/gm, '<strong>$1</strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code style="background:var(--bg3);padding:1px 4px;border-radius:3px;font-size:.85em">$1</code>')
-    .replace(/https:\/\/github\.com\/([a-zA-Z0-9_.\-]+\/[a-zA-Z0-9_.\-]+)\/(?:pull|issues)\/(\d+)/g,
-      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">#${n}</a>`)
-    .replace(/([a-zA-Z0-9_.\-]+\/[a-zA-Z0-9_.\-]+)#(\d+)/g,
-      (_, r, n) => `<a href="#ref/${r}/${n}" title="${r}#${n}">${r}#${n}</a>`)
-    .replace(/(?<![/"#\w])#(\d+)\b/g,
-      (_, n) => repo ? `<a href="#ref/${repo}/${n}" title="#${n}">#${n}</a>` : `#${n}`);
-}
 
 async function openIssueDetail(repo, number) {
   navigateTo('issue', repo, number);
@@ -5645,7 +5616,7 @@ function renderIssueDetailContent(issue) {
   const bodyHtml = issue.body
     ? `<div>
         <div class="issue-detail-section-title">Description</div>
-        <div class="issue-detail-markdown">${renderGFM(issue.body, _repo)}</div>
+        <div class="issue-detail-markdown gfm-content">${renderGFM(issue.body, _repo)}</div>
        </div>`
     : '';
 
@@ -5660,7 +5631,7 @@ function renderIssueDetailContent(issue) {
               <span>${escHtml(cAge)}</span>
               <a href="${escHtml(c.url)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-size:.7rem">↗</a>
             </div>
-            <div class="issue-comment-body">${renderGFM(c.body, _repo)}</div>
+            <div class="issue-comment-body gfm-content">${renderGFM(c.body, _repo)}</div>
           </div>`;
         }).join('')}
        </div>`
