@@ -1478,6 +1478,24 @@ function _selectProjectMobile(name) {
 }
 
 // Render L1: project hub overview tiles
+// Silently fetch issues for a repo and re-render the hub tile once loaded
+const _hubIssueFetchInFlight = new Set();
+async function _fetchIssueCountForHub(repo) {
+  if (_hubIssueFetchInFlight.has(repo)) return;
+  _hubIssueFetchInFlight.add(repo);
+  try {
+    const data = await api(`/issues?repo=${encodeURIComponent(repo)}&state=OPEN`);
+    if (!_issuesData) _issuesData = {};
+    _issuesData[repo] = data.issues || [];
+    // Re-render hub if still showing this repo
+    if (activeProject === repo) renderMobileProjectHub(repo);
+  } catch(e) {
+    // silently ignore — hub will just keep showing '…'
+  } finally {
+    _hubIssueFetchInFlight.delete(repo);
+  }
+}
+
 function renderMobileProjectHub(repo) {
   const el = document.getElementById('mobile-project-hub');
   if (!el) return;
@@ -1488,9 +1506,14 @@ function renderMobileProjectHub(repo) {
   const proj = projectsData.find(p => p.repos.includes(repo));
   const prs = proj ? proj.prs.filter(pr => pr.repo === repo) : [];
   const prOpen = prs.length;
-  const issueCount = (_issuesData && _issuesData[repo]) ? _issuesData[repo].length : '…';
+  const issueCount = (_issuesData && _issuesData[repo] != null) ? _issuesData[repo].length : '…';
   const sessionCount = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo)).length;
   const jobCount = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo)).length;
+
+  // If issues not yet loaded, fetch them silently and re-render the hub
+  if (!_issuesData || _issuesData[repo] == null) {
+    _fetchIssueCountForHub(repo);
+  }
 
   function tile(icon, label, count, hasBadge, action) {
     const badge = hasBadge && count > 0
