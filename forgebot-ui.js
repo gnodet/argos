@@ -1899,13 +1899,13 @@ function renderPRCard(pr) {
       ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
       ${reviewBadges ? `<span class="pr-si-reviews">${reviewBadges}</span>` : ''}
       ${threads>0?`<span class="pr-threads">${threads} 💬</span>`:''}
+      <span class="card-author">${escHtml(pr.author)}</span>
+      <span class="card-age">${updatedAgo}</span>
     </div>
     <a class="pr-title-line" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">${escHtml(pr.title)}</a>
     <div class="pr-meta">
-      <span>${escHtml(pr.author)}</span>
       <span class="pr-branch"><code>${escHtml(pr.base_ref)}</code> ← <code>${escHtml(pr.head_ref)}</code></span>
       <span class="pr-stats"><span class="add">+${pr.additions}</span> <span class="del">-${pr.deletions}</span> ${pr.changed_files} files</span>
-      <span>${updatedAgo}</span>
       ${labels ? '<span class="pr-labels">'+labels+'</span>' : ''}
     </div>
     ${sessionHtml}
@@ -4553,13 +4553,13 @@ function renderIssueCard(issue) {
   <div class="issue-header">
     <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false">#${issue.number}</a>
     <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
+    <span class="card-author">${escHtml(issue.author || '?')}</span>
+    <span class="card-age">${escHtml(age)}</span>
     ${labelsHtml ? `<span class="issue-labels">${labelsHtml}</span>` : ''}
   </div>
   <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number},'${escHtml(issue.title.replace(/'/g,"\\'"))}');return false" title="View details">${escHtml(issue.title)}</a>
   ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
   <div class="issue-meta">
-    <span title="Author">👤 ${escHtml(issue.author || '?')}</span>
-    <span title="Updated">🕒 ${escHtml(age)}</span>
     ${issue.comments ? `<span title="Comments">💬 ${issue.comments}</span>` : ''}
   </div>
   <div class="issue-actions">

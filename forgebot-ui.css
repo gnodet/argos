@@ -291,6 +291,9 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
 .pr-card .pr-ci.none { background: var(--bg3); color: var(--fg3); }
 .pr-card .pr-conflict { font-size: .75rem; font-weight: 700; padding: 2px 8px; border-radius: 4px; white-space: nowrap; background: #dc262633; color: var(--red); }
 .pr-card .pr-meta { display: flex; gap: .75rem; align-items: center; margin-top: .4rem; font-size: .75rem; color: var(--fg3); flex-wrap: wrap; }
+/* Shared author/age in card headers */
+.card-author { margin-left: auto; font-size: .72rem; color: var(--fg3); white-space: nowrap; }
+.card-age    { font-size: .72rem; color: var(--fg3); white-space: nowrap; }
 .pr-card .pr-branch { font-size: .72rem; color: var(--fg3); }
 .pr-branch code { font-family: 'JetBrains Mono', monospace; font-size: .7rem; color: var(--fg2); background: var(--bg); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--bg3); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
 .pr-labels { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; }
