@@ -1342,6 +1342,7 @@ function mobileGoBack() {
       closePRView();      // closes detail, stays on L2 (PR list)
       _slideTo(2);
       setMobileTitle(activeProject.split('/').pop() + ' · PRs', true);
+      updateHash();
       return;
     }
     // Level 2 → 1: PR list → hub
@@ -1349,6 +1350,7 @@ function mobileGoBack() {
       _slideTo(1);
       renderMobileProjectHub(activeProject);
       setMobileTitle(activeProject.split('/').pop(), true);
+      updateHash();
       return;
     }
     // Level 1 → 0: hub → project list
@@ -1374,6 +1376,7 @@ function mobileGoBack() {
       _slideTo(1, false);
       setMobileTitle(activeProject.split('/').pop(), true);
       _syncMobileState();
+      updateHash();
     });
   } else {
     const tabEl = document.querySelector('[data-pane="projects"]');
