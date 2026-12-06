@@ -1160,10 +1160,15 @@ let _mobileProjectTab = 'prs';  // current bottom-tab: 'prs' | 'issues' | 'chat'
 
 function isMobile() { return window.innerWidth <= 899; }
 
-function setMobileTitle(text, showBack) {
+function setMobileTitle(text, showBack, subtitle) {
   const titleEl = document.getElementById('mobile-topbar-title');
+  const subEl   = document.getElementById('mobile-topbar-subtitle');
   const backBtn = document.getElementById('mobile-back-btn');
   if (titleEl) titleEl.textContent = text || 'ForgeBot';
+  if (subEl) {
+    if (subtitle) { subEl.textContent = subtitle; subEl.classList.remove('hidden'); }
+    else { subEl.textContent = ''; subEl.classList.add('hidden'); }
+  }
   if (backBtn) {
     if (showBack) backBtn.classList.remove('hidden');
     else backBtn.classList.add('hidden');
@@ -1666,7 +1671,9 @@ function _syncMobileState() {
       setMobileTitle('Projects', false);
     }
   } else if (pane === 'issues') {
-    if (projectSelected) {
+    if (_issueDetailNumber) {
+      // In issue detail — title set by openIssueDetail, don't overwrite
+    } else if (projectSelected) {
       setMobileTitle(`${activeProject.split('/').pop()} · Issues`, true);
     } else {
       setMobileTitle('Issues', true);
@@ -1768,7 +1775,7 @@ function updateHash() {
     hash = activeProject && activeProject !== '__all__' ? `${activeProject}/jobs` : 'jobs';
   } else if (tab === 'issues') {
     if (_issueDetailNumber) {
-      hash = `${_issueDetailRepo || _issuesRepo}/${_issueDetailNumber}`;
+      hash = `${_issueDetailRepo || _issuesRepo}/issues/${_issueDetailNumber}`;
     } else if (_issuesRepo) {
       hash = `${_issuesRepo}/issues`;
     } else {
@@ -2885,7 +2892,7 @@ async function showPRView(repo, number, refresh) {
   if (isMobile()) _slideTo(2);
   const el = _projContentEl();
   el.innerHTML = `<div class="chat-empty">${refresh ? 'Refreshing' : 'Loading'} PR...</div>`;
-  setMobileTitle(`#${number}`, true);
+  setMobileTitle(`#${number}`, true, repo);
   _syncMobileState();
   const pr = await api(`/pr/${repo}/${number}${refresh ? '?refresh=1' : ''}`);
   if (pr.error) {
@@ -2894,7 +2901,7 @@ async function showPRView(repo, number, refresh) {
     return;
   }
   el.innerHTML = renderPRView(pr);
-  if (isMobile()) setMobileTitle(pr.title ? `#${pr.number} ${pr.title}` : `#${number}`, true);
+  if (isMobile()) setMobileTitle(pr.title || `#${number}`, true, repo);
 }
 
 function closePRView() {
@@ -3079,14 +3086,14 @@ function renderPRView(pr) {
 
   return `
     <div class="pr-view-header">
-      <button class="pr-view-back" onclick="closePRView()">← Back</button>
-      <span class="pr-view-num">#${pr.number}</span>
-      <span class="pr-repo-badge">${escHtml(repoShort)}</span>
-      <span class="pr-view-title">${escHtml(pr.title)}</span>
+      <div class="pr-view-reponum">${escHtml(repo.split('/')[0])} / ${escHtml(repoShort)} <span class="pr-view-num">#${pr.number}</span></div>
+      <div class="pr-view-title">${escHtml(pr.title)}</div>
       ${pr.draft ? '<span style="color:var(--yellow);font-size:.75rem;font-weight:600">Draft</span>' : ''}
-      ${labels ? `<span class="pr-labels" style="margin-left:auto">${labels}</span>` : ''}
-      <button class="pr-view-back" onclick="showPRView('${repo}',${pr.number},true)" title="Refresh PR data from GitHub">↻</button>
-      <a href="${pr.url || `https://github.com/${repo}/pull/${pr.number}`}" target="_blank" style="color:var(--fg3);font-size:.78rem;white-space:nowrap">GitHub ↗</a>
+      ${labels ? `<div class="pr-labels">${labels}</div>` : ''}
+      <div class="pr-view-header-actions">
+        <button onclick="showPRView('${repo}',${pr.number},true)" title="Refresh PR data from GitHub" style="background:none;border:1px solid var(--bg3);border-radius:4px;color:var(--fg2);cursor:pointer;padding:.2rem .5rem;font-size:.78rem">↻ Refresh</button>
+        <a href="${pr.url || `https://github.com/${repo}/pull/${pr.number}`}" target="_blank" style="color:var(--accent);font-size:.78rem;white-space:nowrap">GitHub ↗</a>
+      </div>
     </div>
     <div class="pr-meta" style="margin-bottom:.5rem">
       <span style="font-weight:600">${escHtml(pr.author)}</span>
@@ -5480,11 +5487,10 @@ async function openIssueDetail(repo, number, title) {
   if (body) body.innerHTML = '<div class="chat-empty">Loading…</div>';
   panel.style.display = 'flex';
   split.classList.add('detail-open');
-  // Mobile: update topbar title + hide filter bar in detail view
-  setMobileTitle(`#${number}${title ? ' ' + title : ''}`, true);
+  // Mobile: title = issue title (truncated), subtitle = repo
+  setMobileTitle(title || `#${number}`, true, _issueDetailRepo);
   if (isMobile()) {
     _setMobileFilterBar(null);
-    // Scroll to top — the detail panel is in normal flow, body may be scrolled down
     window.scrollTo(0, 0);
     document.body.scrollTop = 0;
   }
@@ -5493,8 +5499,8 @@ async function openIssueDetail(repo, number, title) {
   try {
     const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${number}`);
     if (body) body.innerHTML = renderIssueDetailContent(data);
-    // Mobile: update title with actual issue title
-    if (isMobile() && data.title) setMobileTitle(`#${number} ${data.title}`, true);
+    // Update title with actual issue title once loaded
+    if (data.title) setMobileTitle(data.title, true, _issueDetailRepo);
   } catch(e) {
     if (body) body.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
   }
@@ -5550,8 +5556,12 @@ function renderIssueDetailContent(issue) {
        </div>`
     : '';
 
+  const repoShort = _issueDetailRepo.split('/').pop();
+  const repoOrg   = _issueDetailRepo.split('/')[0];
+
   return `
     <div class="issue-detail-header">
+      <div class="issue-detail-reponum">${escHtml(repoOrg)} / ${escHtml(repoShort)} <span class="issue-detail-num">#${issue.number}</span></div>
       <div class="issue-detail-title">${escHtml(issue.title)}</div>
       <div class="issue-detail-meta">
         <span class="issue-state-badge ${stateClass}">${stateLabel}</span>

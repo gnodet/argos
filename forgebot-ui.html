@@ -29,7 +29,10 @@
 <!-- Mobile floating top bar (hidden on desktop) -->
 <div class="mobile-topbar" id="mobile-topbar">
   <button class="mobile-topbar-back hidden" id="mobile-back-btn" onclick="mobileGoBack()" title="Back">‹</button>
-  <span class="mobile-topbar-title" id="mobile-topbar-title">ForgeBot</span>
+  <div class="mobile-topbar-titleblock" id="mobile-topbar-titleblock">
+    <span class="mobile-topbar-title" id="mobile-topbar-title">ForgeBot</span>
+    <span class="mobile-topbar-subtitle hidden" id="mobile-topbar-subtitle"></span>
+  </div>
   <div class="mobile-topbar-menu" id="mobile-topbar-menu">
     <button class="mobile-topbar-menu-btn" onclick="toggleMobileMenu(event)" title="More">⋯</button>
     <div class="mobile-topbar-dropdown" id="mobile-topbar-dropdown">
