@@ -1891,10 +1891,10 @@ function renderPRCard(pr) {
   return `<div class="pr-card"${pr._babysitting?' style="border-left:3px solid var(--yellow)"':''}>
     <div class="pr-header">
       <a class="pr-num" href="#pr/${pr.repo}/${pr.number}" onclick="showPRView('${pr.repo}',${pr.number});return false">#${pr.number}</a>
-      <span class="hover-popup">
+      ${activeProject === '__all__' ? `<span class="hover-popup">
         <span class="pr-repo-badge">${escHtml(repoShort)}</span>
         <span class="popup-card">${escHtml(pr.repo)}</span>
-      </span>
+      </span>` : ''}
       <span class="pr-ci ${ciClass}">${ciLabel}</span>
       ${pr.mergeable==='CONFLICTING'?'<span class="pr-conflict">Conflicts</span>':''}
       ${reviewBadges ? `<span class="pr-si-reviews">${reviewBadges}</span>` : ''}
