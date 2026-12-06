@@ -33,7 +33,11 @@ function _resetSlideScreenScroll(level) {
   const targetId = screens[level];
   if (targetId) {
     const el = document.getElementById(targetId);
-    if (el) el.scrollTop = 0;
+    if (el) {
+      el.scrollTop = 0;
+      // Double-RAF: ensure browser scroll restoration fires before our reset
+      requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop = 0; }));
+    }
   }
 }
 
@@ -1499,7 +1503,6 @@ async function _fetchIssueCountForHub(repo) {
 function renderMobileProjectHub(repo) {
   const el = document.getElementById('mobile-project-hub');
   if (!el) return;
-  el.scrollTop = 0;   // reset before injecting new content
   const short = repo.split('/').pop();
 
   // Gather counts from already-loaded data
@@ -1535,6 +1538,9 @@ function renderMobileProjectHub(repo) {
       ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat','${escHtml(repo)}')`)}
       ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs','${escHtml(repo)}')`)}
     </div>`;
+  // Reset scroll after injection — iOS may restore a saved position during innerHTML
+  el.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop = 0; }));
 }
 
 // Navigate from hub tile to a sub-view (slide L1 → L2)
@@ -5081,6 +5087,9 @@ document.getElementById('chat-group-btn')?.classList.toggle('active', _chatGroup
 loadSessions();
 api('/models').then(m => { modelsData = m; });
 api('/actions').then(a => { actionsData = a || []; updateActionBadgeStyles(); });
+// Disable browser's automatic scroll restoration — we manage it manually
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
 loadWatches().then(() => loadProjects()).then(() => {
   restoreFromHash();
   // Initial mobile sync after data loaded
