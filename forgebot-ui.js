@@ -29,16 +29,14 @@ function _slideTo(level, animate = true) {
 }
 
 function _resetSlideScreenScroll(level) {
-  const screens = ['mobile-project-list', 'mobile-project-hub', 'mobile-proj-content'];
-  const targetId = screens[level];
-  if (targetId) {
-    const el = document.getElementById(targetId);
-    if (el) {
-      el.scrollTop = 0;
-      // Double-RAF: ensure browser scroll restoration fires before our reset
-      requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop = 0; }));
-    }
-  }
+  // On mobile, body is the actual scrolling container (overflow-y: auto; height: auto)
+  // Individual screen elements have no real scroll — reset the window/body instead.
+  window.scrollTo(0, 0);
+  document.body.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
+  }));
 }
 
 function _saveChatStarred() { localStorage.setItem('chatStarred', JSON.stringify([..._chatStarred])); }
@@ -1538,9 +1536,13 @@ function renderMobileProjectHub(repo) {
       ${tile('💬', 'Sessions', sessionCount, false, `_mobileHubNav('chat','${escHtml(repo)}')`)}
       ${tile('⚙', 'Jobs', jobCount, false, `_mobileHubNav('jobs','${escHtml(repo)}')`)}
     </div>`;
-  // Reset scroll after injection — iOS may restore a saved position during innerHTML
-  el.scrollTop = 0;
-  requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop = 0; }));
+  // Reset scroll after injection — body is the real scroll container on mobile
+  window.scrollTo(0, 0);
+  document.body.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
+  }));
 }
 
 // Navigate from hub tile to a sub-view (slide L1 → L2)
@@ -1590,7 +1592,8 @@ function _mobileSlideOutThenSwitch(targetPane, hashPath) {
 function renderMobileProjectList() {
   const el = document.getElementById('mobile-project-list');
   if (!el) return;
-  el.scrollTop = 0;   // reset before injecting new content
+  window.scrollTo(0, 0);
+  document.body.scrollTop = 0;
   if (!projectsData || projectsData.length === 0) {
     el.innerHTML = '<div class="chat-empty" style="margin-top:2rem">Loading projects…</div>';
     return;
@@ -5137,7 +5140,10 @@ async function initIssuesPane() {
         if (!seen.has(repo)) { seen.add(repo); _issuesRepos.push({ repo, project: proj.name }); }
       }
     }
-    _issuesRepo = _issuesRepos[0]?.repo || '';
+    // Use externally-set repo (e.g. from hub nav) if valid, otherwise default to first
+    if (!_issuesRepo || !_issuesRepos.find(r => r.repo === _issuesRepo)) {
+      _issuesRepo = _issuesRepos[0]?.repo || '';
+    }
     renderIssueRepoTabs();
     if (_issuesRepo) await loadIssues();
     updateHash();
