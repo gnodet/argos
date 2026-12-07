@@ -985,6 +985,7 @@ let _jobsAll = [];      // cumulative job list for infinite scroll
 let _jobsTotal = 0;
 let _jobsHasMore = false;
 let _jobsLoading = false;
+let _jobsPendingRefresh = false;  // coalesce SSE events that arrive while a load is in flight
 const JOB_PAGE_SIZE = 50;
 const PRIORITY_LABELS = {1: 'manual', 2: 'review', 3: 'triage', 4: 'fix', 5: 'babysit', 6: 'backport'};
 const PRIORITY_COLORS = {1: 'p1', 2: 'p2', 3: 'p3', 4: 'p4', 5: 'p5', 6: 'p6'};
@@ -1009,9 +1010,13 @@ function formatDuration(seconds) {
 }
 
 async function loadJobs(append = false) {
-  if (_jobsLoading) return;
+  if (_jobsLoading) {
+    if (!append) _jobsPendingRefresh = true;  // remember a full refresh is needed
+    return;
+  }
   if (!append) { _jobsAll = []; jobPage = 0; }
   _jobsLoading = true;
+  _jobsPendingRefresh = false;
   try {
     const offset = jobPage * JOB_PAGE_SIZE;
     const params = new URLSearchParams({limit: JOB_PAGE_SIZE, offset});
@@ -1030,8 +1035,9 @@ async function loadJobs(append = false) {
     for (const j of jobs) { if (!existing.has(j.id)) _jobsAll.push(j); }
     const isPaused = settings.paused;
 
-    // Queue header
+    // Queue header — only render if the jobs pane is currently mounted in the DOM
     const hdr = document.getElementById('queue-header');
+    if (!hdr) return;  // jobs view not open; data is cached in _jobsAll for when it opens
     const total = queue.queued + queue.running;
     hdr.innerHTML = `
     <div class="queue-stat depth"><div class="val">${queue.queued}</div><div class="lbl">Queued</div></div>
@@ -1085,6 +1091,7 @@ async function loadJobs(append = false) {
     _renderJobsTable(_jobsAll, _jobsTotal);
   } finally {
     _jobsLoading = false;
+    if (_jobsPendingRefresh) loadJobs();  // catch SSE events coalesced during this fetch
   }
 }
 
@@ -5269,6 +5276,8 @@ loadWatches().then(() => loadProjects()).then(() => {
 });
 initNotifications();
 setInterval(() => loadSessions(false), 10000);
+// Periodic jobs refresh (SSE covers most events, this is a fallback for missed transitions)
+setInterval(() => { if (document.getElementById('queue-header')) loadJobs(); }, 15000);
 async function updateHeaderStats() {
   const [settings, queue] = await Promise.all([api('/settings'), api('/queue')]);
   const el = document.getElementById('worker-status');
