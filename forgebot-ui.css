@@ -545,7 +545,11 @@ body.mobile-filterbar-active .mobile-topchrome {
   .pane { height: auto; }
   .pane.active { overflow: visible; height: auto; }
   /* On mobile, panes start below the fixed topbar */
+  .pane.active { padding-top: var(--topbar-h); }
+  /* projects pane uses the slide rail which manages its own offset — override to avoid double padding */
   #pane-projects.active { padding-top: var(--topbar-h); }
+  /* chat pane children handle their own top padding — exclude to avoid doubling */
+  #pane-chat.active { padding-top: 0; }
 
   /* Slide container: on mobile, sits in normal flow pushed down by the topbar height */
   .mobile-slide-container {
@@ -598,10 +602,12 @@ body.mobile-filterbar-active .mobile-topchrome {
 
 
   /* Default top padding for non-slide content areas */
+  /* issues pane itself now has padding-top: var(--topbar-h); only add the gutter here */
   #issues-content {
     overflow-y: visible;
-    padding-top: calc(var(--topbar-h) + .75rem) !important;
+    padding-top: .75rem !important;
   }
+  /* chat sidebar/main still need their own topbar offset (pane padding-top is 0 for chat) */
   .chat-sidebar, .chat-main { padding-top: calc(var(--topbar-h) + .75rem); }
 
   /* When filter bar is active, content shifts down by filterbar-h additionally */
@@ -609,7 +615,7 @@ body.mobile-filterbar-active .mobile-topchrome {
     padding-top: calc(var(--filterbar-h) + .75rem) !important; /* filter bar is part of the container offset, add spacing */
   }
   body.mobile-filterbar-active #issues-content {
-    padding-top: calc(var(--topbars-h) + .75rem) !important;
+    padding-top: calc(var(--filterbar-h) + .75rem) !important;
   }
   /* Mobile chat: hide resizer, full-width list or view */
   .chat-resizer { display: none; }

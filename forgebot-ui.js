@@ -26,6 +26,8 @@ function _slideTo(level, animate = true) {
   if (!rail) return;
   if (!animate) rail.style.transition = 'none';
   rail.style.transform = `translateX(${-level * 100}%)`;
+  // Always reset body scroll so the sticky slide container stays at the top of the viewport
+  window.scrollTo(0, 0);
   if (!animate) {
     void rail.offsetWidth;
     rail.style.transition = '';
@@ -1915,6 +1917,8 @@ function switchMainTab(el, skipHash) {
   // Reset scroll to top on the activated pane
   const paneEl = document.getElementById('pane-' + pane);
   if (paneEl) paneEl.scrollTop = 0;
+  // On mobile, also reset body scroll (non-slide panes scroll via body)
+  if (isMobile()) window.scrollTo(0, 0);
   // Sync mobile UI (topbar title, bottom-tabs, project-list mode)
   _syncMobileState();
   if (!skipHash) updateHash();
