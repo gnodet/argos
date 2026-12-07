@@ -158,11 +158,11 @@ def _ui_watcher() -> None:
 
 
 # ---------------------------------------------------------------------------
-# ForgebotHandler
+# ArgosHandler
 # ---------------------------------------------------------------------------
 
 
-class ForgebotHandler(BaseHTTPRequestHandler):
+class ArgosHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.debug("HTTP: " + fmt, *args)
 

@@ -22,7 +22,7 @@ from .queue import (
 from .worktrees import _load_worktrees, _worktree_cleanup_loop
 from .crons import _load_crons, cron_scheduler, _save_crons, _running_crons, _running_crons_lock
 from .poller import poller_loop
-from .http import ForgebotHandler, _ui_watcher
+from .http import ArgosHandler, _ui_watcher
 
 
 def _graceful_shutdown(server):
@@ -145,7 +145,7 @@ def main() -> None:
     threading.Thread(target=_worktree_cleanup_loop, name="wt-cleanup", daemon=True).start()
     threading.Thread(target=_ui_watcher, name="ui-watcher", daemon=True).start()
 
-    server = ThreadingHTTPServer((BIND, PORT), ForgebotHandler)
+    server = ThreadingHTTPServer((BIND, PORT), ArgosHandler)
     log.info("ForgeBot ready — open http://localhost:%d", PORT)
 
     def _sig_handler(signum, frame):
