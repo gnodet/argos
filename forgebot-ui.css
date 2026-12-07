@@ -849,8 +849,9 @@ body.mobile-filterbar-active .mobile-topchrome {
   .col-filter-bar { display: none !important; }
   .issues-filters { display: none !important; }
   .col-filter-bar#issues-col-filter-bar { display: none !important; }
-  /* proj-content is the desktop PR list — hidden on mobile, rail has mobile-proj-content */
+  /* proj-content (hub/list) and all desktop sub-panes are hidden on mobile — the slide rail handles everything */
   #proj-content { display: none !important; }
+  .pane-proj-sub { display: none !important; }
 
   /* Hide the in-pane issue detail back bar — topbar back handles it */
   .issue-detail-back-bar { display: none !important; }

@@ -1856,9 +1856,37 @@ document.addEventListener('click', _closeDeskNavDropdowns);
 // ── Unified navigation — navigateTo / navigateBack ────────────
 // ══════════════════════════════════════════════════════════════
 
-// Content-element selectors: on mobile use the rail screens, desktop uses proj-content.
-function _listContentEl()   { return isMobile() ? document.getElementById('mobile-proj-content')  : document.getElementById('proj-content'); }
-function _detailContentEl() { return isMobile() ? document.getElementById('mobile-proj-detail')   : document.getElementById('proj-content'); }
+// ── Desktop pane routing for project sub-sections ─────────────
+// Each section has its own pane on desktop — zero shared content elements,
+// zero ownership conflicts. Mobile always uses pane-projects (slide rail).
+const _SECTION_PANE = {
+  hub:      'projects',
+  prs:      'proj-prs',
+  pr:       'proj-prs',
+  issues:   'proj-prs',   // issues reuse proj-prs pane on desktop (own #proj-content slot below)
+  issue:    'proj-prs',
+  sessions: 'proj-sessions',
+  session:  'proj-sessions',
+  jobs:     'proj-jobs',
+};
+
+// Content-element selectors.
+// Mobile: always the slide rail screens (shared across sections — the rail position controls what's visible).
+// Desktop: each section has its own pane with its own content element — no sharing.
+function _listContentEl() {
+  if (isMobile()) return document.getElementById('mobile-proj-content');
+  const s = _nav.section;
+  if (s === 'sessions' || s === 'session') return document.getElementById('proj-sessions-content');
+  if (s === 'jobs')                        return document.getElementById('proj-jobs-content');
+  return document.getElementById('proj-prs-content');  // prs, pr, issues, issue, hub
+}
+function _detailContentEl() {
+  if (isMobile()) return document.getElementById('mobile-proj-detail');
+  const s = _nav.section;
+  if (s === 'sessions' || s === 'session') return document.getElementById('proj-sessions-content');
+  if (s === 'jobs')                        return document.getElementById('proj-jobs-content');
+  return document.getElementById('proj-prs-content');  // pr, issue detail share list pane on desktop
+}
 
 /**
  * Navigate to a section.
@@ -1999,7 +2027,7 @@ function renderDeskProjectHub(repo, el) {
         <div class="desk-hub-full">${escHtml(repo)}</div>
       </div>
       <button class="desk-hub-star${isStarred ? ' starred' : ''}"
-              onclick="_toggleDeskStar('${escHtml(repo)}',event);renderDeskProjectHub('${escHtml(repo)}',document.getElementById('proj-content'))"
+              onclick="_toggleDeskStar('${escHtml(repo)}',event);navigateTo('hub','${escHtml(repo)}')"
               title="${isStarred ? 'Unstar' : 'Star'}">
         ${isStarred ? '★' : '☆'}
       </button>
@@ -2034,9 +2062,11 @@ async function _updateNavContent(animate = true) {
         renderMobileProjectHub(repo);
       } else {
         // Desktop: show project list (no repo) or project hub (with repo)
+        // Hub uses pane-projects with #proj-content (not a sub-pane).
         _hideDeskProjTabs();
         const contentEl = document.getElementById('proj-content');
         if (contentEl) {
+          contentEl.style.display = '';
           if (repo) {
             renderDeskProjectHub(repo, contentEl);
           } else {
@@ -2819,11 +2849,14 @@ function _navigateToProjectList() {
 }
 
 function _ensureProjectsPane(skipHash) {
-  // Activate the projects pane directly (no .main-tab needed anymore)
+  // Mobile: always keep pane-projects active (the slide rail lives there).
+  // Desktop: activate the pane that owns this section — each section has its own pane,
+  // so there is never any shared content element between concurrent renders.
+  const targetId = isMobile() ? 'projects' : (_SECTION_PANE[_nav.section] || 'projects');
   const activePaneEl = document.querySelector('.pane.active');
-  if (activePaneEl?.id !== 'pane-projects') {
+  if (activePaneEl?.id !== 'pane-' + targetId) {
     document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
-    document.getElementById('pane-projects')?.classList.add('active');
+    document.getElementById('pane-' + targetId)?.classList.add('active');
     if (!skipHash) updateHash();
   }
 }
@@ -3316,12 +3349,7 @@ async function loadProjects() {
     // Other sections (issue, issues, pr, hub, sessions, jobs) render their own content
     // into proj-content; a late-resolving loadProjects() must not stomp on them.
     if (isMobile()) {
-      // Mobile: renderProjectPRs targets #mobile-proj-content (L2).
-      // Only call it when the user is actually on the PR list — other L2 views
-      // (sessions, issues, jobs) own that screen and must not be overwritten.
-      if (!_nav.section || _nav.section === 'prs' || _nav.section === 'hub') {
-        renderProjectPRs();
-      }
+      renderProjectPRs();
       if (_nav.section === 'prs' && !_nav.repo) {
         renderMobileProjectList();
         _slideTo(0, false);
@@ -3330,7 +3358,7 @@ async function loadProjects() {
     } else if (_nav.section === 'prs' || !_nav.section) {
       renderProjectPRs();
     } else if (_nav.section === 'hub') {
-      // Desktop boot in hub mode: re-render with fresh data
+      // Desktop hub: re-render with fresh data via navigateTo to get correct pane
       const contentEl = document.getElementById('proj-content');
       if (contentEl) {
         if (_nav.repo) renderDeskProjectHub(_nav.repo, contentEl);
@@ -3527,11 +3555,14 @@ function _projContentEl() {
 }
 
 function renderProjectPRs() {
-  // Guard: only render PR list when the current nav is actually a PR-related view.
-  // Any other section owns #mobile-proj-content (mobile L2) or #proj-content (desktop),
-  // and renderProjectPRs() must not stomp on them.
-  const { section } = _nav;
-  if (section !== 'prs' && section !== 'pr' && section !== 'hub' && section !== '') return;
+  // On mobile, #mobile-proj-content is shared across all L2 sections (the slide rail position
+  // controls what's visible). Guard against stomping a non-PR L2 view.
+  if (isMobile()) {
+    const s = _nav.section;
+    if (s && s !== 'prs' && s !== 'pr' && s !== 'hub') return;
+  }
+  // On desktop, renderProjectPRs only ever writes into #proj-prs-content (its own pane) —
+  // no guard needed; other sections have their own panes.
   const el = _listContentEl();
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'

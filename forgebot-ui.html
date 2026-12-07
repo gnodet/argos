@@ -70,25 +70,13 @@
 <div class="main">
 
   <!-- Projects pane -->
+  <!--
+    pane-projects: owns the mobile slide rail (L0–L3) + desktop hub/list views.
+    Desktop PR/sessions/jobs content lives in their own sibling panes below.
+    On mobile this pane is always active for project navigation; the sibling
+    panes are hidden via CSS (.pane-proj-sub { display:none on mobile }).
+  -->
   <div class="pane active" id="pane-projects">
-    <!-- Desktop: tabs + filters + content (hidden on mobile via CSS) -->
-    <div class="proj-tabs" id="proj-tabs"></div>
-    <div class="proj-filters">
-      <button class="pf-search-toggle" onclick="togglePFSearch()" title="Search">🔍</button>
-      <input type="text" id="pf-search" placeholder="Filter by title, author, branch..." oninput="_prsShown=50;renderProjectPRs()">
-      <div style="margin-left:auto;display:flex;gap:.5rem;align-items:center">
-        <span id="pf-watch-btn"></span>
-        <span id="pf-count" style="font-size:.75rem;color:var(--fg3)"></span>
-        <span class="pf-view-toggle" style="display:inline-flex;gap:1px;margin-left:.5rem">
-          <button id="pf-view-cards" onclick="setPRView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
-          <button id="pf-view-table" onclick="setPRView('table')" title="Table view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
-        </span>
-      </div>
-    </div>
-    <div class="col-filter-bar" id="pr-filter-bar"></div>
-    <div class="proj-content" id="proj-content">
-      <div class="chat-empty">Loading projects...</div>
-    </div>
     <!-- Mobile slide container: L0=project-list, L1=hub, L2=list, L3=detail -->
     <div class="mobile-slide-container" id="mobile-slide-container">
       <div class="mobile-slide-rail" id="mobile-slide-rail">
@@ -104,6 +92,39 @@
         <div class="mobile-slide-screen" id="mobile-proj-detail"></div>
       </div>
     </div>
+    <!-- Desktop: project list / hub rendered here (hub section only) -->
+    <div class="proj-content" id="proj-content" style="display:none"></div>
+  </div>
+
+  <!-- Desktop PRs pane — owned exclusively by section prs/pr -->
+  <div class="pane pane-proj-sub" id="pane-proj-prs">
+    <div class="proj-tabs" id="proj-tabs"></div>
+    <div class="proj-filters">
+      <button class="pf-search-toggle" onclick="togglePFSearch()" title="Search">🔍</button>
+      <input type="text" id="pf-search" placeholder="Filter by title, author, branch..." oninput="_prsShown=50;renderProjectPRs();_pushFilterHash()">
+      <div style="margin-left:auto;display:flex;gap:.5rem;align-items:center">
+        <span id="pf-watch-btn"></span>
+        <span id="pf-count" style="font-size:.75rem;color:var(--fg3)"></span>
+        <span class="pf-view-toggle" style="display:inline-flex;gap:1px;margin-left:.5rem">
+          <button id="pf-view-cards" onclick="setPRView('cards')" title="Card view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:3px 0 0 3px;cursor:pointer;font-size:.72rem;background:var(--bg);color:var(--fg3)">☰</button>
+          <button id="pf-view-table" onclick="setPRView('table')" title="Table view" style="padding:2px 6px;border:1px solid var(--bg3);border-radius:0 3px 3px 0;cursor:pointer;font-size:.72rem;background:var(--bg3);color:var(--fg)">≡</button>
+        </span>
+      </div>
+    </div>
+    <div class="col-filter-bar" id="pr-filter-bar"></div>
+    <div class="proj-content" id="proj-prs-content">
+      <div class="chat-empty">Loading projects...</div>
+    </div>
+  </div>
+
+  <!-- Desktop Sessions pane — owned exclusively by section sessions/session -->
+  <div class="pane pane-proj-sub" id="pane-proj-sessions">
+    <div class="proj-content" id="proj-sessions-content"></div>
+  </div>
+
+  <!-- Desktop Jobs pane — owned exclusively by section jobs -->
+  <div class="pane pane-proj-sub" id="pane-proj-jobs">
+    <div class="proj-content" id="proj-jobs-content"></div>
   </div>
 
   <!-- Issues pane -->
@@ -561,6 +582,42 @@
     <div class="modal-footer">
       <button class="btn-cancel" onclick="closeNewSessionModal()">Cancel</button>
       <button class="btn-submit" onclick="createSession()">Create</button>
+    </div>
+  </div>
+</div>
+
+<!-- Unblock modal -->
+<div id="unblock-modal" class="modal-overlay" onclick="if(event.target===this)closeUnblockModal()">
+  <div class="modal-box">
+    <div class="modal-header">
+      <span>🔴 Unblock job</span>
+      <button class="modal-close" onclick="closeUnblockModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="unblock-job-id">
+      <label>The agent was blocked on:</label>
+      <div id="unblock-blocker-msg" class="unblock-blocker-msg"></div>
+      <label style="margin-top:.8rem">Your response</label>
+      <textarea id="unblock-response" class="unblock-textarea" placeholder="Provide your answer or decision…" rows="5"></textarea>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeUnblockModal()">Cancel</button>
+      <button class="btn-submit" onclick="submitUnblock()">Send response</button>
+    </div>
+  </div>
+</div>
+
+<!-- Command palette (Ctrl+K) -->
+<div id="cmd-palette-overlay" class="cmd-palette-overlay" onclick="if(event.target===this)closeCmdPalette()">
+  <div class="cmd-palette">
+    <div class="cmd-palette-search-wrap">
+      <span class="cmd-palette-icon">⌘</span>
+      <input id="cmd-palette-input" class="cmd-palette-input" placeholder="Search PRs, jobs, sessions…" autocomplete="off" oninput="_cmdPaletteSearch(this.value)" onkeydown="_cmdPaletteKey(event)">
+      <span class="cmd-palette-shortcut">ESC</span>
+    </div>
+    <div id="cmd-palette-results" class="cmd-palette-results"></div>
+    <div class="cmd-palette-footer">
+      <span>↑↓ navigate</span><span>↵ open</span><span>⌘K or ESC close</span>
     </div>
   </div>
 </div>
