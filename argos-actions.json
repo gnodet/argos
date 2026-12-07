@@ -20,7 +20,7 @@
   {
     "id": "babysit",
     "label": "Babysit",
-    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nThe PR context has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST. Only call the GitHub API for data not present there.\n\nAct according to the signal — use the appropriate oss-helper skill:\n- CI_FAILED → Use oss-helper/fix-ci-errors. Determine if flaky or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN → Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED → Use oss-helper/address-review. Fix all issues in a single commit, push.\n- NEW_COMMENTS → Use oss-helper/address-review. Fix code issues if any, push.\n- APPROVED → Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING → Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED → Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
+    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nThe PR context has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST. Only call the GitHub API for data not present there.\n\nAct according to the signal \u2014 use the appropriate oss-helper skill:\n- CI_FAILED \u2192 Use oss-helper/fix-ci-errors. Determine if flaky or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN \u2192 Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED \u2192 Use oss-helper/address-review. Fix all issues in a single commit, push.\n- NEW_COMMENTS \u2192 Use oss-helper/address-review. Fix code issues if any, push.\n- APPROVED \u2192 Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING \u2192 Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED \u2192 Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
@@ -39,7 +39,7 @@
   {
     "id": "fix",
     "label": "Fix CI",
-    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Use the oss-helper/fix-ci-errors skill to investigate and fix.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nThe CI failure logs have been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST — it contains the failed run list and log excerpts. Only call the GitHub API for data not present there (e.g., full log if the excerpt is insufficient).\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}` — do NOT wait for CI after pushing.",
+    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Use the oss-helper/fix-ci-errors skill to investigate and fix.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nThe CI failure logs have been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST \u2014 it contains the failed run list and log excerpts. Only call the GitHub API for data not present there (e.g., full log if the excerpt is insufficient).\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}` \u2014 do NOT wait for CI after pushing.",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
@@ -55,12 +55,12 @@
   {
     "id": "fix-issue",
     "label": "Fix Issue",
+    "color": "#f5ec00",
     "prompt": "Fix JIRA issue {jira_key}: {summary}\n\nJIRA URL: https://issues.apache.org/jira/browse/{jira_key}\nPriority: {priority}\nComponents: {components}\nTriage reason: {reason}\n\nYou are already on branch {branch}. Do NOT create a new branch \u2014 work on this branch directly.\n\nBefore starting: search GitHub for existing PRs mentioning {jira_key} using `gh search prs {jira_key} --repo <repo>`. If a PR already exists (open or merged), skip the fix and exit.\n\nUse the oss-helper/fix-issue skill.\n\nAfter creating the PR, update the state file at {state_file}:\n- Set \"dispatched\": true\n- Set \"dispatched_at\": current ISO timestamp\n- Set \"pr_url\": the PR URL",
-    "model": "claude-sonnet-4-5",
-    "max_turns": 50,
-    "effort": "high",
+    "model": "claude-opus-4-6[1m]",
+    "max_turns": 200,
+    "effort": "max",
     "priority": 4,
-    "color": "#dc2626",
     "allow_merge": false,
     "context": {}
   },
@@ -130,7 +130,7 @@
   {
     "id": "changes_requested",
     "label": "Address Changes",
-    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill to address each comment.\n\nThe full review bodies and inline comments have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST — it contains everything needed to understand what changes are requested.\n\nFix ALL findings in a SINGLE commit — do not push incrementally.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL — do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
+    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill to address each comment.\n\nThe full review bodies and inline comments have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST \u2014 it contains everything needed to understand what changes are requested.\n\nFix ALL findings in a SINGLE commit \u2014 do not push incrementally.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL \u2014 do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
@@ -147,7 +147,7 @@
   {
     "id": "new_comments",
     "label": "Handle Comments",
-    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill to handle them.\n\nThe full comment bodies have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nIf comments require code changes: fix ALL in a single commit, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently — no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
+    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill to handle them.\n\nThe full comment bodies have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nIf comments require code changes: fix ALL in a single commit, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently \u2014 no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",

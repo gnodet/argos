@@ -15,7 +15,7 @@ from .config import SCRIPTS_DIR
 from .db import _sse_publish, log
 from .utils import load_json, save_json, Result
 
-_CRONS_FILE = SCRIPTS_DIR / "forgebot-crons.json"
+_CRONS_FILE = SCRIPTS_DIR / "argos-crons.json"
 _crons_lock = threading.Lock()
 _crons: list[dict] = []
 

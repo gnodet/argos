@@ -18,7 +18,7 @@ from .utils import load_json, save_json, db_conn
 # Project worktree paths
 # ---------------------------------------------------------------------------
 
-_WORKTREES_FILE = SCRIPTS_DIR / "forgebot-worktrees.json"
+_WORKTREES_FILE = SCRIPTS_DIR / "argos-worktrees.json"
 _worktrees_lock = threading.Lock()
 _worktrees: dict[str, str] = {}
 

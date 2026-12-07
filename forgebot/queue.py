@@ -22,7 +22,7 @@ from .utils import load_json, save_json, db_conn
 # Model / max-turns rules
 # ---------------------------------------------------------------------------
 
-_RULES_FILE = SCRIPTS_DIR / "forgebot-rules.json"
+_RULES_FILE = SCRIPTS_DIR / "argos-rules.json"
 
 
 _VALID_EFFORTS = {"low", "medium", "high", "xhigh", "max", ""}
@@ -68,7 +68,7 @@ def resolve_model_turns(project: str, job_type: str) -> tuple[str, int, str]:
 # Action definitions
 # ---------------------------------------------------------------------------
 
-_ACTIONS_FILE = SCRIPTS_DIR / "forgebot-actions.json"
+_ACTIONS_FILE = SCRIPTS_DIR / "argos-actions.json"
 
 
 _actions_lock = threading.Lock()
@@ -95,7 +95,7 @@ def _get_action(action_id: str) -> dict | None:
 # Dispatch rules
 # ---------------------------------------------------------------------------
 
-_DISPATCH_RULES_FILE = SCRIPTS_DIR / "forgebot-dispatch-rules.json"
+_DISPATCH_RULES_FILE = SCRIPTS_DIR / "argos-dispatch-rules.json"
 
 _dispatch_rules_lock = threading.Lock()
 _dispatch_rules: list[dict] = []
@@ -401,7 +401,7 @@ def _babysit_fix_issue_pr(job_id: int) -> None:
 # Models configuration
 # ---------------------------------------------------------------------------
 
-_MODELS_FILE = SCRIPTS_DIR / "forgebot-models.json"
+_MODELS_FILE = SCRIPTS_DIR / "argos-models.json"
 
 _DEFAULT_MODELS = [
     {"id": "claude-opus-4-6", "label": "Opus 4.6", "enabled": True},
@@ -492,7 +492,7 @@ def test_model(model_id: str) -> dict:
              "--model", model_id, "--max-turns", "1",
              "--dangerously-skip-permissions"],
             capture_output=True, text=True, timeout=30,
-            env={**_build_session_env(), "CLAUDE_CODE_ENTRYPOINT": "forgebot-test"},
+            env={**_build_session_env(), "CLAUDE_CODE_ENTRYPOINT": "argos-test"},
         )
         if result.returncode == 0:
             try:
@@ -569,7 +569,7 @@ def enqueue_job(
 # Prompts
 # ---------------------------------------------------------------------------
 
-_PROMPTS_FILE = SCRIPTS_DIR / "forgebot-prompts.json"
+_PROMPTS_FILE = SCRIPTS_DIR / "argos-prompts.json"
 
 
 _prompts_lock = threading.Lock()

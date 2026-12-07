@@ -9,11 +9,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": 1796598600.2053723,
-    "last_status": "error",
-    "last_error": "23:10:00 ERROR: No GitHub token available\n",
-    "last_duration": 0.1,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-regen-push-20261206-231000.log"
+    "last_run": 1796674230.8317754,
+    "last_status": "done",
+    "last_error": "",
+    "last_duration": 22.8,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-regen-push-20261207-201008.log"
   },
   {
     "name": "maven-weekly-digest",
@@ -25,10 +25,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": null,
-    "last_status": null,
-    "last_error": "",
-    "last_duration": null
+    "last_run": 1796630404.5215523,
+    "last_status": "error",
+    "last_error": "/opt/data/oss/hermes-pr-gateway/scripts/maven-weekly-digest.sh: line 8: cd: /opt/data/oss/hermes-pr-gateway/scripts/../weekly-digest: No such file or directory\n",
+    "last_duration": 0.0,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/maven-weekly-digest-20261207-080004.log"
   },
   {
     "name": "camel-weekly-digest",
@@ -40,10 +41,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": null,
-    "last_status": null,
-    "last_error": "",
-    "last_duration": null
+    "last_run": 1796630404.5324256,
+    "last_status": "error",
+    "last_error": "scripts/maven-weekly-digest.sh: line 8: cd: scripts/../weekly-digest: No such file or directory\n",
+    "last_duration": 0.0,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-weekly-digest-20261207-080004.log"
   },
   {
     "name": "prune-oss-worktrees",
@@ -55,11 +57,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": 1796526005.552111,
+    "last_run": 1796612406.965205,
     "last_status": "error",
     "last_error": "/opt/data/oss/hermes-pr-gateway/scripts/prune-worktrees.py: line 19: gh: command not found\n/opt/data/oss/hermes-pr-gateway/scripts/prune-worktrees.py: line 19: \nprune-worktrees.py \u2014 Daily cleanup of merged/closed PR worktrees in /Users/gnodet/work/\n\nUsage:\n    python3 prune-worktrees.py [--dry-run] [--yes]\n\nFlags:\n    --dry-run   Show what would be deleted, do nothing\n    --yes       Skip confirmation prompt (for cron use)\n    --verbose   Print detailed info for each dir\n\nThe script:\n  1. Lists ",
     "last_duration": 0.0,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/prune-oss-worktrees-20261206-030005.log"
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/prune-oss-worktrees-20261207-030006.log"
   },
   {
     "name": "camel-jira-triage",
@@ -71,11 +73,11 @@
     "model": "haiku",
     "effort": "",
     "enabled": true,
-    "last_run": 1796594401.2777874,
+    "last_run": 1796673609.8576858,
     "last_status": "done",
     "last_error": "",
-    "last_duration": 0.5,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-triage-20261206-220000.log"
+    "last_duration": 0.6,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-triage-20261207-200009.log"
   },
   {
     "name": "camel-jira-reconcile",
@@ -87,11 +89,11 @@
     "model": "",
     "effort": "",
     "enabled": true,
-    "last_run": 1796598002.5851336,
+    "last_run": 1796673621.7467659,
     "last_status": "done",
     "last_error": "",
-    "last_duration": 2.5,
-    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-reconcile-20261206-230000.log"
+    "last_duration": 12.4,
+    "last_log": "/opt/data/oss/hermes-pr-gateway/cron-logs/camel-jira-reconcile-20261207-200009.log"
   },
   {
     "name": "review-loop",

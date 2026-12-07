@@ -19,7 +19,7 @@ from .utils import load_json, save_json, db_conn
 # Projects configuration
 # ---------------------------------------------------------------------------
 
-_PROJECTS_FILE = SCRIPTS_DIR / "forgebot-projects.json"
+_PROJECTS_FILE = SCRIPTS_DIR / "argos-projects.json"
 
 _DEFAULT_PROJECTS = [
     {"name": "maven",  "repos": ["apache/maven", "apache/maven-mvnd", "apache/maven-resolver", "apache/maven-shade-plugin", "apache/maven-compiler-plugin", "apache/maven-surefire"]},
@@ -174,7 +174,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 _pr_cache: dict[str, dict] = {}  # repo → {"data": [...], "ts": float, "etag": str|None}
 _pr_cache_lock = threading.Lock()
-_PR_CACHE_FILE = SCRIPTS_DIR / "forgebot-pr-cache.json"
+_PR_CACHE_FILE = SCRIPTS_DIR / "argos-pr-cache.json"
 
 
 def _save_pr_cache() -> None:

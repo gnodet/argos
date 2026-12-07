@@ -5,11 +5,11 @@
 .secrets/
 
 # Runtime state / data
-forgebot.db
-forgebot-pr-cache.json
-forgebot-jira-state.json
-forgebot-registry.json
-forgebot-worktrees.json
+argos.db
+argos-pr-cache.json
+argos-jira-state.json
+argos-registry.json
+argos-worktrees.json
 .review-state/
 cron-logs/
 
@@ -25,3 +25,4 @@ __pycache__/
 *.pyc
 *.pyo
 .venv/
+.forgebot/

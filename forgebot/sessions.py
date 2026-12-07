@@ -12,6 +12,8 @@ from typing import Optional
 from .config import SCRIPTS_DIR, _READ_ONLY_SESSION_TYPES, _build_session_env
 from .db import _repo_to_project, _sse_publish, log
 from .utils import db_conn
+from pathlib import Path
+
 from .worktrees import _discover_worktree, _ensure_session_worktree
 
 # Per-million-token pricing: (input, output, cache_write, cache_read)
@@ -39,6 +41,25 @@ def _estimate_cost(model_id: str, in_tok: int, out_tok: int,
 
 _sessions_lock = threading.Lock()
 _active_sessions: dict[str, dict] = {}  # session_id → runtime state
+
+
+def _read_result_file(session: dict) -> dict | None:
+    """Read .forgebot/result.json from the session worktree. Returns parsed dict or None."""
+    worktree = session.get("worktree", "")
+    if not worktree:
+        return None
+    result_path = Path(worktree) / ".forgebot" / "result.json"
+    if not result_path.exists():
+        log.debug("No result file at %s", result_path)
+        return None
+    try:
+        data = json.loads(result_path.read_text())
+        log.info("Result file read: status=%s summary=%s",
+                 data.get("status"), (data.get("summary", "") or "")[:80])
+        return data
+    except Exception as e:
+        log.warning("Failed to parse result file %s: %s", result_path, e)
+        return None
 
 
 def create_session(
@@ -345,18 +366,36 @@ def _run_session(session_id: str, session: dict) -> None:
         status = "budget"
     else:
         status = "error"
+
+    # Read .forgebot/result.json from the worktree (written by the agent)
+    result_data = _read_result_file(session)
+    if result_data:
+        result_status = result_data.get("status", "")
+        # Agent-declared status overrides exit_code-derived status for done/budget/failed/blocked
+        if result_status in ("done", "budget", "failed", "blocked"):
+            status = result_status
+        # budget from result file always wins (agent knows it's close to limit)
+        if result_status == "budget" and status == "done":
+            status = "budget"
+
     _finish_session(
         session_id, status,
         exit_code=exit_code,
         error=stderr_out if exit_code != 0 else "",
+        result_data=result_data or {},
         **cost_data,
     )
 
 
 def _finish_session(session_id: str, status: str, exit_code: int = -1,
-                     error: str = "", **cost) -> None:
+                     error: str = "", result_data: dict | None = None, **cost) -> None:
     from .queue import _on_session_finished, _try_dispatch_next_job, _dispatch_triage_fixes, _babysit_fix_issue_pr, _worker_lock, _finished_sessions
     from .github import _refresh_single_pr
+
+    result_data = result_data or {}
+    blocker = result_data.get("blocker") or {}
+    blocked_reason = blocker.get("message", "") if status == "blocked" else ""
+    result_json = json.dumps(result_data) if result_data else "{}"
 
     now = time.time()
     with _sessions_lock:
@@ -387,18 +426,30 @@ def _finish_session(session_id: str, status: str, exit_code: int = -1,
         row = conn.execute("SELECT job_id FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row and row["job_id"]:
             conn.execute(
-                "UPDATE jobs SET status=?, finished_at=? WHERE id=?",
-                (status, now, row["job_id"]),
+                """UPDATE jobs SET status=?, finished_at=?,
+                   result=COALESCE(NULLIF(?, '{}'), result),
+                   blocked_reason=COALESCE(NULLIF(?, ''), blocked_reason)
+                   WHERE id=?""",
+                (status, now, result_json, blocked_reason, row["job_id"]),
             )
 
     _sse_publish(session_id, "status", {"status": status, "finished_at": now})
 
-    _sse_publish("__all__", "notification", {
+    notif: dict = {
         "type": "session_finished",
         "session_id": session_id,
         "status": status,
         "cost_usd": cost.get("cost_usd", 0),
-    })
+    }
+    if result_data.get("summary"):
+        notif["summary"] = result_data["summary"]
+    if status == "blocked" and blocked_reason:
+        notif["blocked_reason"] = blocked_reason
+    _sse_publish("__all__", "notification", notif)
+
+    # Deliver external notification for blocked/budget jobs
+    if status in ("blocked", "budget"):
+        _notify_human(session_id, status, result_data)
 
     log.info("Session %s finished: %s (exit=%s, cost=$%.4f)",
              session_id, status, exit_code, cost.get("cost_usd", 0))
@@ -539,6 +590,123 @@ def list_sessions(limit: int = 50, offset: int = 0, status: str = "",
             seen.add(r["id"])
             merged.append(r)
     return {"sessions": merged, "has_more": has_more, "offset": offset}
+
+
+def _notify_human(session_id: str, status: str, result_data: dict) -> None:
+    """Send Slack/Telegram notification for blocked or budget-exhausted jobs."""
+    try:
+        from .config import SCRIPTS_DIR
+        import importlib.util, os
+
+        summary = result_data.get("summary", "")
+        blocker = (result_data.get("blocker") or {}).get("message", "")
+        next_steps = result_data.get("next_steps") or []
+
+        if status == "blocked":
+            title = "🔴 Job blocked — needs your input"
+            body = blocker or summary
+        else:
+            title = "⏱ Job hit turn limit (budget)"
+            body = summary
+
+        lines = [f"*{title}*", f"Session: `{session_id}`"]
+        if body:
+            lines.append(body)
+        if next_steps:
+            lines.append("*Next steps:*")
+            for step in next_steps[:5]:
+                lines.append(f"• {step}")
+
+        message = "\n".join(lines)
+
+        # Try Hermes notification via API server
+        try:
+            import urllib.request
+            api_url = os.environ.get("FORGEBOT_API_URL", "http://127.0.0.1:7999")
+            payload = json.dumps({"text": message, "destination": "telegram"}).encode()
+            req = urllib.request.Request(
+                f"{api_url}/api/notify",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5)
+        except Exception as e:
+            log.warning("_notify_human: HTTP notify failed: %s", e)
+
+    except Exception as e:
+        log.warning("_notify_human: failed: %s", e)
+
+
+def _unblock_job(job_id: int, response: str) -> dict:
+    """
+    Unblock a blocked job by providing a human response.
+    Creates a new session that resumes from the blocked state.
+    """
+    with db_conn() as conn:
+        job = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if not job:
+        return {"error": "job not found"}
+    if job["status"] != "blocked":
+        return {"error": f"job is {job['status']}, not blocked"}
+
+    # Fetch original session to get claude_session_id for --resume
+    with db_conn() as conn:
+        sess = conn.execute(
+            "SELECT * FROM sessions WHERE job_id=? ORDER BY created_at DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+
+    if not sess:
+        return {"error": "no session found for job"}
+
+    # Build continuation prompt
+    result_json = job["result"] or "{}"
+    try:
+        result_data = json.loads(result_json)
+    except Exception:
+        result_data = {}
+    blocker = (result_data.get("blocker") or {}).get("message", "")
+    summary = result_data.get("summary", "")
+
+    continuation_prompt = (
+        "Continuing from a blocked state.\n\n"
+        f"Previous summary: {summary}\n\n"
+        f"The question was: {blocker}\n\n"
+        f"Human response: {response}\n\n"
+        "Continue the work based on this response."
+    )
+
+    from . import sessions as _sess_mod
+    new_session_id = _sess_mod.create_session(
+        prompt=continuation_prompt,
+        session_type=sess["type"],
+        repo=sess["repo"],
+        pr=sess["pr"] or 0,
+        branch=sess["branch"] or "",
+        worktree=sess["worktree"] or "",
+        job_id=job_id,
+        model=sess["model"] or "",
+    )
+
+    # Mark job as running again, store the unblock response
+    with db_conn(commit=True) as conn:
+        conn.execute(
+            "UPDATE jobs SET status='queued', unblock_response=? WHERE id=?",
+            (response, job_id),
+        )
+
+    # Carry claude_session_id for context continuity via --resume
+    if sess["claude_session_id"]:
+        with db_conn(commit=True) as conn:
+            conn.execute(
+                "UPDATE sessions SET claude_session_id=? WHERE id=?",
+                (sess["claude_session_id"], new_session_id),
+            )
+
+    _sess_mod.start_session(new_session_id)
+    log.info("Job %s unblocked → new session %s", job_id, new_session_id)
+    return {"session_id": new_session_id, "job_id": job_id}
 
 
 def get_transcript(session_id: str, since_seq: int = 0) -> list[dict]:

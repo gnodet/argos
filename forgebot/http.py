@@ -109,9 +109,9 @@ def _sse_resp(handler: BaseHTTPRequestHandler, session_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 _UI_FILES = {
-    "html": SCRIPTS_DIR / "forgebot-ui.html",
-    "css":  SCRIPTS_DIR / "forgebot-ui.css",
-    "js":   SCRIPTS_DIR / "forgebot-ui.js",
+    "html": SCRIPTS_DIR / "argos-ui.html",
+    "css":  SCRIPTS_DIR / "argos-ui.css",
+    "js":   SCRIPTS_DIR / "argos-ui.js",
 }
 _ui_cache: dict[str, tuple[float, str]] = {k: (0.0, "") for k in _UI_FILES}
 _ui_lock = threading.Lock()
@@ -119,7 +119,7 @@ _ui_lock = threading.Lock()
 
 def render_ui() -> str:
     with _ui_lock:
-        return _reload_ui_file("html") or "<h1>forgebot-ui.html not found</h1>"
+        return _reload_ui_file("html") or "<h1>argos-ui.html not found</h1>"
 
 
 def render_css() -> str:
@@ -184,14 +184,14 @@ class ForgebotHandler(BaseHTTPRequestHandler):
         if path in ("", "/ui"):
             _html_resp(self, 200, render_ui())
 
-        elif path == "/forgebot-ui.css":
+        elif path == "/argos-ui.css":
             _static_resp(self, 200, render_css(), "text/css; charset=utf-8")
 
-        elif path == "/forgebot-ui.js":
+        elif path == "/argos-ui.js":
             _static_resp(self, 200, render_js(), "application/javascript; charset=utf-8")
 
-        elif path == "/forgebot-icon.png":
-            icon_path = SCRIPTS_DIR / "forgebot-icon.png"
+        elif path == "/argos-icon.png":
+            icon_path = SCRIPTS_DIR / "argos-icon.png"
             if icon_path.exists():
                 data = icon_path.read_bytes()
                 self.send_response(200)
@@ -422,7 +422,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if not re.match(r"^[a-zA-Z0-9_-]+$", state_name):
                 _json_resp(self, 400, {"error": "invalid state name"})
             else:
-                state_path = SCRIPTS_DIR / f"forgebot-{state_name}-state.json"
+                state_path = SCRIPTS_DIR / f"argos-{state_name}-state.json"
                 if state_path.is_file():
                     try:
                         data = json.loads(state_path.read_text())
@@ -738,7 +738,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
         elif path == "/api/triage/reconcile":
             cron_cmd = None
             try:
-                crons_data = json.loads((SCRIPTS_DIR / "forgebot-crons.json").read_text())
+                crons_data = json.loads((SCRIPTS_DIR / "argos-crons.json").read_text())
                 for c in crons_data:
                     if "reconcile" in c.get("name", "").lower():
                         cron_cmd = c.get("command") or c.get("script")
@@ -761,7 +761,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
         elif path == "/api/triage/scan":
             triage_cmd = None
             try:
-                crons_data = json.loads((SCRIPTS_DIR / "forgebot-crons.json").read_text())
+                crons_data = json.loads((SCRIPTS_DIR / "argos-crons.json").read_text())
                 for c in crons_data:
                     if "triage" in c.get("name", "").lower() and "reconcile" not in c.get("name", "").lower():
                         triage_cmd = c.get("command") or c.get("script")
@@ -1144,6 +1144,27 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             log.info("Job #%d cancelled", job_id)
             _sse_publish("__all__", "notification", {"type": "job_cancelled", "job_id": job_id})
             _json_resp(self, 200, {"ok": True, "message": f"Job #{job_id} cancelled"})
+
+        elif path == "/api/jobs/unblock":
+            body = _read_body(self)
+            if body is None:
+                _json_resp(self, 400, {"error": "invalid JSON"})
+                return
+            job_id = int(body.get("job_id", 0))
+            response = str(body.get("response", "")).strip()
+            if not job_id:
+                _json_resp(self, 400, {"error": "job_id is required"})
+                return
+            if not response:
+                _json_resp(self, 400, {"error": "response is required"})
+                return
+            result = sessions._unblock_job(job_id, response)
+            if "error" in result:
+                _json_resp(self, 400, result)
+            else:
+                _sse_publish("__all__", "notification", {"type": "job_unblocked", "job_id": job_id,
+                                                          "session_id": result["session_id"]})
+                _json_resp(self, 200, {"ok": True, **result})
 
         elif path == "/api/crons":
             body = _read_body(self)

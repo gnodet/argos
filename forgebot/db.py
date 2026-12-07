@@ -136,6 +136,11 @@ def init_db() -> None:
             ("sessions", "context_window", "INTEGER DEFAULT 200000"),
             ("sessions", "stop_reason", "TEXT DEFAULT ''"),
             ("sessions", "original_prompt", "TEXT DEFAULT ''"),
+            # Level 1/2: result file + blocked state
+            ("jobs", "result",           "TEXT DEFAULT '{}'"),
+            ("jobs", "blocked_reason",   "TEXT DEFAULT ''"),
+            ("jobs", "unblock_response", "TEXT DEFAULT ''"),
+            ("jobs", "depends_on",       "INTEGER DEFAULT NULL"),
         ]
         for table, col, col_type in _migrations:
             try:

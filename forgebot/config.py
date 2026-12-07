@@ -9,9 +9,9 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 SCRIPTS_DIR = Path(__file__).parent.parent
-DB_FILE = SCRIPTS_DIR / "forgebot.db"
-LOG_FILE = SCRIPTS_DIR / "forgebot.log"
-PID_FILE = SCRIPTS_DIR / "forgebot.pid"
+DB_FILE = SCRIPTS_DIR / "argos.db"
+LOG_FILE = SCRIPTS_DIR / "argos.log"
+PID_FILE = SCRIPTS_DIR / "argos.pid"
 
 _ENV_FILE = SCRIPTS_DIR / ".env"
 
@@ -104,8 +104,8 @@ GH_PORT = int(os.environ.get("FORGEBOT_GH_PORT", "8646"))
 GH_BIND = os.environ.get("FORGEBOT_GH_BIND", "0.0.0.0")
 WEBHOOK_SECRET = os.environ.get("FORGEBOT_WEBHOOK_SECRET", "")
 POLL_INTERVAL = int(os.environ.get("FORGEBOT_POLL_INTERVAL", "30"))
-REGISTRY_FILE = SCRIPTS_DIR / "forgebot-registry.json"
-JIRA_STATE_FILE = SCRIPTS_DIR / "forgebot-jira-state.json"
+REGISTRY_FILE = SCRIPTS_DIR / "argos-registry.json"
+JIRA_STATE_FILE = SCRIPTS_DIR / "argos-jira-state.json"
 
 _JIRA_PROJECT_REPO = {
     "CAMEL": "apache/camel",
