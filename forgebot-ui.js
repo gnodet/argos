@@ -1744,10 +1744,11 @@ function _renderDeskNav() {
     detailHtml = `<span class="desk-nav-detail-title" title="${escHtml(_nav.title)}">${escHtml(_nav.title)}</span>`;
   }
 
-  // 5. Global tabs — shown when NOT in projects pane
-  if (inGlobal) {
+  // 5. Global tabs — shown when NOT in a project (i.e. at the Projects list level OR on a non-projects pane)
+  if (inGlobal || inProjectsList) {
     const tabs = _GLOBAL_PANES.map(p => {
-      const isActive = activePaneName === p.pane;
+      // "Projects" tab is active when we're on the project list (hub, no repo) OR on the projects pane
+      const isActive = inProjectsList ? p.pane === 'projects' : activePaneName === p.pane;
       return `<div class="desk-nav-section${isActive?' active':''}" onclick="_deskNavGlobal('${p.pane}')">${p.label}</div>`;
     }).join('');
     sectionsHtml = `<div class="desk-nav-sections" style="margin-left:.5rem">${tabs}</div>`;
@@ -2942,6 +2943,13 @@ async function loadProjects() {
 
 function renderProjectTabs() {
   const el = document.getElementById('proj-tabs');
+  // On desktop, proj-tabs is only shown in the PRs list section.
+  // All other sections render their own content; hide the tab bar.
+  if (!isMobile() && _nav.section !== 'prs') {
+    if (el) el.style.display = 'none';
+    return;
+  }
+  if (!isMobile()) el && (el.style.display = '');
   const anyLoading = projectsData.some(p => p.loading > 0);
   const allTotal = projectsData.reduce((s, p) => s + p.total, 0);
   const allLoading = projectsData.reduce((s, p) => s + (p.loading || 0), 0);
