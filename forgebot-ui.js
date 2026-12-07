@@ -1460,7 +1460,7 @@ function renderMobileProjectHub(repo) {
   const proj = projectsData.find(p => p.repos.includes(repo));
   const prs = proj ? proj.prs.filter(pr => pr.repo === repo) : [];
   const prOpen = prs.length;
-  const issueCount = (_issuesData && _issuesData[repo] != null) ? _issuesData[repo].length : '…';
+  const issueCount = _getIssueTotal(repo) ?? '…';
   const sessionCount = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo)).length;
   const jobCount = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo)).length;
 
@@ -1954,7 +1954,7 @@ function renderDeskProjectHub(repo, el) {
   const proj = projectsData.find(p => p.repos.includes(repo));
   const prs  = proj ? proj.prs.filter(pr => pr.repo === repo) : [];
   const prOpen = prs.length;
-  const issueCount    = (_issuesData && _issuesData[repo] != null) ? _issuesData[repo].length : '…';
+  const issueCount    = _getIssueTotal(repo) ?? '…';
   const sessionCount  = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo)).length;
   const jobCount      = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo)).length;
   const isStarred     = _deskStarred.has(repo);
@@ -2991,8 +2991,8 @@ function renderProjectTabs() {
       const isActive = activeProject === r.repo || _issuesRepo === r.repo;
       const isWatched = watchedRepos.has(r.repo);
       const watchIcon = isWatched ? '<span style="color:var(--yellow)" title="Polling active">👁</span> ' : '';
-      const issueCount = (_issuesData[r.repo] || []).length;
-      const countBadge = issueCount > 0 ? ` <span class="count">${issueCount}</span>` : '';
+      const issueCount = _getIssueTotal(r.repo);
+      const countBadge = issueCount != null && issueCount > 0 ? ` <span class="count">${issueCount}</span>` : '';
       return `<div class="proj-tab${isActive?' active':''}" onclick="navigateTo('issues','${r.repo}')">
         ${watchIcon}${escHtml(r.short)}${countBadge}
       </div>`;
@@ -5801,12 +5801,19 @@ let _issuesJobBadges = {};      // issue_url -> {job_id, status}
 let _issueViewMode = 'table';   // 'cards' | 'table'
 let _issuesShown = 50;          // DEPRECATED: kept for renderIssues compat
 
-// Server-side pagination state: repo -> type -> {items, next_cursor, has_more, loading}
+/** Returns the best known issue count for a repo: total_count from GitHub if available, else loaded count. */
+function _getIssueTotal(repo) {
+  const st = _getItemsState(repo, 'issue');
+  if (st.total_count != null) return st.total_count;
+  return (_issuesData && _issuesData[repo] != null) ? _issuesData[repo].length : null;
+}
+
+// Server-side pagination state: repo -> type -> {items, next_cursor, has_more, total_count, loading}
 let _itemsPages = {};
 
 function _getItemsState(repo, type) {
   if (!_itemsPages[repo]) _itemsPages[repo] = {};
-  if (!_itemsPages[repo][type]) _itemsPages[repo][type] = { items: [], next_cursor: null, has_more: false, loading: false };
+  if (!_itemsPages[repo][type]) _itemsPages[repo][type] = { items: [], next_cursor: null, has_more: false, total_count: null, loading: false };
   return _itemsPages[repo][type];
 }
 
@@ -5833,6 +5840,8 @@ async function loadItemsPage(repo, type, { append = false, state = 'OPEN', label
     st.items = append ? [...st.items, ...(data.items || [])] : (data.items || []);
     st.next_cursor = data.next_cursor || null;
     st.has_more = !!data.has_more;
+    // total_count is only present on the first page (from GitHub GraphQL)
+    if (!append && data.total_count != null) st.total_count = data.total_count;
     // Sync legacy _issuesData for compat (renderIssueRepoTabs counts, etc.)
     if (type === 'issue') _issuesData[repo] = st.items;
   } catch(e) {
@@ -5884,8 +5893,9 @@ function renderIssueRepoTabs() {
   // Mobile: render a compact <select> dropdown instead of a tab row
   if (window.innerWidth <= 640) {
     const opts = _issuesRepos.map(r => {
-      const count = (_issuesData[r.repo] || []).length;
-      const countStr = count > 0 ? ` (${count})` : '';
+      const st = _getItemsState(r.repo, 'issue');
+      const total = st.total_count != null ? st.total_count : ((_issuesData[r.repo] || []).length || null);
+      const countStr = total != null ? ` (${total})` : '';
       const sel = r.repo === _issuesRepo ? ' selected' : '';
       return `<option value="${escHtml(r.repo)}"${sel}>${escHtml(r.repo.split('/')[1])}${countStr}</option>`;
     });
@@ -5894,8 +5904,12 @@ function renderIssueRepoTabs() {
   }
 
   el.innerHTML = _issuesRepos.map(r => {
-    const count = (_issuesData[r.repo] || []).length;
-    const countBadge = count > 0 ? ` <span class="count">${count}</span>` : '';
+    const st = _getItemsState(r.repo, 'issue');
+    const total = st.total_count != null ? st.total_count : ((_issuesData[r.repo] || []).length || 0);
+    const loaded = st.items.length;
+    const countBadge = total > 0
+      ? ` <span class="count" title="${loaded < total ? `${loaded} loaded of ${total}` : total}">${total}</span>`
+      : '';
     return `<button class="proj-tab${r.repo === _issuesRepo ? ' active' : ''}"
       onclick="selectIssuesRepo('${escHtml(r.repo)}')"
       title="${escHtml(r.repo)}">${escHtml(r.repo.split('/')[1])}${countBadge}</button>`;

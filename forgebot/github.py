@@ -516,6 +516,7 @@ _ISSUES_QUERY = """
 query($owner: String!, $name: String!, $cursor: String, $states: [IssueState!]) {
   repository(owner: $owner, name: $name) {
     issues(states: $states, first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url state createdAt updatedAt
@@ -664,14 +665,14 @@ def fetch_items_page(
     """Return one page of PRs or issues for a repo.
 
     cursor is an opaque base64-encoded JSON string produced by a prior call.
-    Returns: {items, next_cursor, has_more}
+    Returns: {items, next_cursor, has_more, total_count}
     """
     if item_type == "pr":
         return _fetch_pr_items_page(repo, cursor, limit)
     elif item_type == "issue":
         return _fetch_issue_items_page(repo, cursor, limit, states=states, label=label)
     else:
-        return {"items": [], "next_cursor": None, "has_more": False}
+        return {"items": [], "next_cursor": None, "has_more": False, "total_count": None}
 
 
 def _make_cursor(data: dict) -> str:
@@ -729,7 +730,7 @@ def _fetch_issue_items_page(
                 page = cached["data"][:limit]
                 stored_cursor = cached.get("next_cursor")
                 has_more = cached.get("has_more", False)
-                return {"items": page, "next_cursor": stored_cursor, "has_more": has_more}
+                return {"items": page, "next_cursor": stored_cursor, "has_more": has_more, "total_count": cached.get("total_count")}
             # No cache yet despite 304 — fall through to fetch
         elif new_etag:
             with _issues_etag_lock:
@@ -740,6 +741,7 @@ def _fetch_issue_items_page(
     items: list[dict] = []
     next_gh_cursor = None
     has_more = False
+    total_count = None
     try:
         data = _gh_graphql(_ISSUES_QUERY, {
             "owner": owner, "name": name,
@@ -751,6 +753,7 @@ def _fetch_issue_items_page(
         page_info = issues_data.get("pageInfo", {})
         has_more = page_info.get("hasNextPage", False)
         next_gh_cursor = page_info.get("endCursor") if has_more else None
+        total_count = issues_data.get("totalCount")
 
         for issue in nodes:
             item = _transform_issue_node(issue)
@@ -771,9 +774,10 @@ def _fetch_issue_items_page(
                 "ts": time.time(),
                 "next_cursor": next_cursor,
                 "has_more": has_more,
+                "total_count": total_count,
             }
 
-    return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
+    return {"items": items, "next_cursor": next_cursor, "has_more": has_more, "total_count": total_count}
 
 
 # ---------------------------------------------------------------------------
