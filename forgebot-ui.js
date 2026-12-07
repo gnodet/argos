@@ -1190,7 +1190,7 @@ function setMobileTitle(text, showBack, subtitle) {
   const titleEl = document.getElementById('mobile-topbar-title');
   const subEl   = document.getElementById('mobile-topbar-subtitle');
   const backBtn = document.getElementById('mobile-back-btn');
-  if (titleEl) titleEl.textContent = text || 'ForgeBot';
+  if (titleEl) titleEl.textContent = text || 'Argos';
   if (subEl) {
     if (subtitle) { subEl.textContent = subtitle; subEl.classList.remove('hidden'); }
     else { subEl.textContent = ''; subEl.classList.add('hidden'); }
@@ -5519,7 +5519,7 @@ function handleNotification(data) {
     const msg = `Session ${data.session_id} ${status}${cost}`;
     showToast(msg, data.status === 'done' ? 'green' : data.status === 'budget' ? 'purple' : 'red');
     if (document.hidden && Notification.permission === 'granted') {
-      new Notification('ForgeBot', { body: msg, icon: '⚒️' });
+      new Notification('Argos', { body: msg, icon: '⚒️' });
     }
     loadSessions();
     loadJobs();

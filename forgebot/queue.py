@@ -124,87 +124,25 @@ def _repo_to_project_name(repo: str) -> str:
 
 
 def _resolve_field(pr_data: dict, field: str):
-    parts = field.split(".", 1)
-    val = pr_data.get(parts[0])
-    if val is None:
-        return None
-    if len(parts) == 1:
-        return val
-    sub_field = parts[1]
-    if isinstance(val, list):
-        return [item.get(sub_field) for item in val if isinstance(item, dict) and sub_field in item]
-    if isinstance(val, dict):
-        return val.get(sub_field)
-    return None
+    # Kept for backward compat; PredicateEngine now handles field resolution.
+    from .predicate import _resolve
+    return _resolve(pr_data, field)
 
 
 def _evaluate_condition(cond: dict, pr_data: dict) -> bool:
-    field = cond.get("field", "")
-    op = cond.get("op", "eq")
-    expected = cond.get("value")
-    actual = _resolve_field(pr_data, field)
-
-    if op == "exists":
-        return actual is not None
-    if op == "not_exists":
-        return actual is None
-    if actual is None:
-        return False
-    if op == "eq":
-        return actual == expected
-    if op == "neq":
-        return actual != expected
-    if op == "in":
-        if isinstance(expected, list):
-            if isinstance(actual, list):
-                return any(a in expected for a in actual)
-            return actual in expected
-        return actual == expected
-    if op == "not_in":
-        if isinstance(expected, list):
-            if isinstance(actual, list):
-                return not any(a in expected for a in actual)
-            return actual not in expected
-        return actual != expected
-    if op == "contains":
-        if isinstance(actual, list):
-            return expected in actual
-        if isinstance(actual, str):
-            return expected in actual
-        return False
-    if op == "not_contains":
-        if isinstance(actual, list):
-            return expected not in actual
-        if isinstance(actual, str):
-            return expected not in actual
-        return True
-    if op == "matches":
-        if isinstance(actual, list):
-            return any(isinstance(a, str) and re.search(expected, a) for a in actual)
-        return isinstance(actual, str) and bool(re.search(expected, actual))
-    if op == "gt":
-        try:
-            return actual > expected
-        except TypeError:
-            return False
-    if op == "lt":
-        try:
-            return actual < expected
-        except TypeError:
-            return False
-    if op.startswith("count_"):
-        count = len(actual) if isinstance(actual, (list, dict)) else 0
-        if op == "count_eq":
-            return count == expected
-        if op == "count_gt":
-            return count > expected
-        if op == "count_lt":
-            return count < expected
-    return False
+    # Delegate to PredicateEngine; normalise legacy 'neq'/'not_exists' aliases.
+    from .predicate import evaluate
+    normalised = dict(cond)
+    if normalised.get("op") == "neq":
+        normalised["op"] = "ne"
+    if normalised.get("op") == "not_exists":
+        normalised["op"] = "missing"
+    return evaluate(normalised, pr_data)
 
 
 def _evaluate_conditions(conditions: list[dict], pr_data: dict) -> bool:
-    return all(_evaluate_condition(c, pr_data) for c in conditions)
+    from .predicate import evaluate_all
+    return evaluate_all(conditions, pr_data)
 
 
 def _should_dispatch_rule(rule: dict, repo: str, pr_num: int, pr_data: dict) -> tuple[bool, str]:
@@ -661,6 +599,13 @@ def _get_system_prompt(project: str = "", job_type: str = "") -> str:
             "You are authorized to merge this PR if all checks pass, it is approved, "
             "and there are no unresolved threads."
         )
+    if action and action.get("context"):
+        base += (
+            "\n\nA pre-fetched context file is available at `.forgebot-context.md` in your "
+            "working directory. Read it before starting — it contains the full diff, commits, "
+            "review comments, and unresolved threads for this PR. Do not re-fetch data that is "
+            "already present in that file."
+        )
     skill_hint = _get_skill_hint(project)
     if skill_hint:
         return base + "\n\n" + skill_hint
@@ -956,24 +901,19 @@ def _build_prompt(job_type: str, repo: str, pr: int, branch: str,
     }
     with _prompts_lock:
         if job_type in _prompts:
-            prompt = _prompts[job_type].format(**vars)
-            return prompt + _format_pr_context(pr_data, repo, pr)
+            return _prompts[job_type].format(**vars)
         if signal_name and signal_name in _prompts:
-            prompt = _prompts[signal_name].format(**vars)
-            return prompt + _format_pr_context(pr_data, repo, pr)
+            return _prompts[signal_name].format(**vars)
     signal_action_id = signal_name.lower() if signal_name else ""
     signal_action = _get_action(signal_action_id)
     if signal_action and signal_action.get("prompt"):
-        prompt = signal_action["prompt"].format(**vars)
-        return prompt + _format_pr_context(pr_data, repo, pr)
+        return signal_action["prompt"].format(**vars)
     action = _get_action(job_type)
     if action and action.get("prompt"):
-        prompt = action["prompt"].format(**vars)
-        return prompt + _format_pr_context(pr_data, repo, pr)
+        return action["prompt"].format(**vars)
     with _prompts_lock:
         template = _prompts.get("default", "")
-    prompt = template.format(**vars)
-    return prompt + _format_pr_context(pr_data, repo, pr)
+    return template.format(**vars)
 
 
 # ---------------------------------------------------------------------------
@@ -1154,6 +1094,14 @@ def list_jobs(limit: int = 50, offset: int = 0, status: str = "") -> dict:
                         d["last_message"] = "\n".join(texts)[:500] if texts else ""
                     except (json.JSONDecodeError, KeyError):
                         d["last_message"] = ""
+            # Parse result JSON for UI convenience
+            if d.get("result") and d["result"] not in ("{}", "", None):
+                try:
+                    d["result"] = json.loads(d["result"])
+                except (json.JSONDecodeError, TypeError):
+                    d["result"] = {}
+            else:
+                d["result"] = {}
             items.append(d)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
