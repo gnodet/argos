@@ -1908,7 +1908,21 @@ function switchMainTab(el, skipHash) {
   });
   document.getElementById('main-tab-mobile-dropdown')?.classList.remove('open');
   if (pane === 'projects') loadProjects();
-  if (pane === 'issues') initIssuesPane();
+  // 'issues' pane is now unified into the projects pane — redirect to navigateTo
+  if (pane === 'issues') {
+    // Switch back to projects pane and navigate to issues for the active project
+    const projectsTab = document.querySelector('.main-tab[data-pane="projects"]');
+    if (projectsTab) {
+      document.querySelectorAll('.main-tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+      projectsTab.classList.add('active');
+      document.getElementById('pane-projects').classList.add('active');
+    }
+    const repo = activeProject && activeProject !== '__all__' ? activeProject : (_issuesRepo || '');
+    if (repo) navigateTo('issues', repo, null, false);
+    else loadProjects();
+    return;
+  }
   if (pane === 'costs') loadCosts();
   if (pane === 'jobs') loadJobs();
   if (pane === 'gateway') loadGateway();
@@ -2018,6 +2032,15 @@ function restoreFromHash() {
     const tabEl = document.querySelector('[data-pane="chat"]');
     if (tabEl) switchMainTab(tabEl, true);
     if (parts[1]) selectSession(parts[1]);
+    return;
+  }
+  // #issues top-level hash: redirect to issues for the active project (unified into projects pane)
+  if (parts[0] === 'issues') {
+    const repo = activeProject && activeProject !== '__all__' ? activeProject : (_issuesRepo || '');
+    if (repo) { navigateTo('issues', repo, null, false); return; }
+    // No active project yet — fall through to load projects pane
+    const tabEl = document.querySelector('[data-pane="projects"]');
+    if (tabEl) switchMainTab(tabEl, true);
     return;
   }
   const tabEl = document.querySelector(`[data-pane="${parts[0]}"]`);
@@ -2546,6 +2569,9 @@ function renderProjectTabs() {
   const allLoading = projectsData.reduce((s, p) => s + (p.loading || 0), 0);
   const allDot = allLoading > 0 ? ' <span style="color:var(--yellow)">⟳</span>' : '';
 
+  // In issues/issue section, tabs navigate to issues for that repo
+  const inIssues = _nav.section === 'issues' || _nav.section === 'issue';
+
   // Build a list of all repos across projects with their PR counts
   const repoInfos = [];
   for (const p of projectsData) {
@@ -2565,24 +2591,41 @@ function renderProjectTabs() {
         const loading = r.loading ? ' ⟳' : '';
         return `<option value="${escHtml(r.repo)}"${sel}>${escHtml(r.short)}${watched} (${r.count})${loading}</option>`;
       }));
-    el.innerHTML = `<select class="proj-mobile-select" onchange="selectProject(this.value);updateHash()">${opts.join('')}</select>`;
+    const onchange = inIssues
+      ? `navigateTo('issues', this.value);updateHash()`
+      : `selectProject(this.value);updateHash()`;
+    el.innerHTML = `<select class="proj-mobile-select" onchange="${onchange}">${opts.join('')}</select>`;
     if (anyLoading) setTimeout(loadProjects, 3000);
     return;
   }
 
-  el.innerHTML =
-    `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="selectProject('__all__');updateHash()">
-      All <span class="count">${allTotal}</span>${allDot}
-    </div>` +
-    repoInfos.map(r => {
-      const isActive = activeProject === r.repo;
+  if (inIssues) {
+    // Issues mode: All tab is hidden (issues always need a repo), repos navigate to their issues
+    el.innerHTML = repoInfos.map(r => {
+      const isActive = activeProject === r.repo || _issuesRepo === r.repo;
       const isWatched = watchedRepos.has(r.repo);
       const watchIcon = isWatched ? '<span style="color:var(--yellow)" title="Polling active">👁</span> ' : '';
-      const loadingDot = r.loading ? ' <span style="color:var(--yellow)">⟳</span>' : '';
-      return `<div class="proj-tab${isActive?' active':''}" onclick="selectProject('${r.repo}');updateHash()">
-        ${watchIcon}${escHtml(r.short)} <span class="count">${r.count}</span>${loadingDot}
+      const issueCount = (_issuesData[r.repo] || []).length;
+      const countBadge = issueCount > 0 ? ` <span class="count">${issueCount}</span>` : '';
+      return `<div class="proj-tab${isActive?' active':''}" onclick="navigateTo('issues','${r.repo}')">
+        ${watchIcon}${escHtml(r.short)}${countBadge}
       </div>`;
     }).join('');
+  } else {
+    el.innerHTML =
+      `<div class="proj-tab${activeProject==='__all__'?' active':''}" onclick="selectProject('__all__');updateHash()">
+        All <span class="count">${allTotal}</span>${allDot}
+      </div>` +
+      repoInfos.map(r => {
+        const isActive = activeProject === r.repo;
+        const isWatched = watchedRepos.has(r.repo);
+        const watchIcon = isWatched ? '<span style="color:var(--yellow)" title="Polling active">👁</span> ' : '';
+        const loadingDot = r.loading ? ' <span style="color:var(--yellow)">⟳</span>' : '';
+        return `<div class="proj-tab${isActive?' active':''}" onclick="selectProject('${r.repo}');updateHash()">
+          ${watchIcon}${escHtml(r.short)} <span class="count">${r.count}</span>${loadingDot}
+        </div>`;
+      }).join('');
+  }
   if (anyLoading) setTimeout(loadProjects, 3000);
 }
 
