@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 import forgebot.config as cfg
 from .config import SCRIPTS_DIR
