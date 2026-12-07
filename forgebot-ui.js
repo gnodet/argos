@@ -3316,7 +3316,12 @@ async function loadProjects() {
     // Other sections (issue, issues, pr, hub, sessions, jobs) render their own content
     // into proj-content; a late-resolving loadProjects() must not stomp on them.
     if (isMobile()) {
-      renderProjectPRs();  // mobile: target is mobile-proj-content, always safe
+      // Mobile: renderProjectPRs targets #mobile-proj-content (L2).
+      // Only call it when the user is actually on the PR list — other L2 views
+      // (sessions, issues, jobs) own that screen and must not be overwritten.
+      if (!_nav.section || _nav.section === 'prs' || _nav.section === 'hub') {
+        renderProjectPRs();
+      }
       if (_nav.section === 'prs' && !_nav.repo) {
         renderMobileProjectList();
         _slideTo(0, false);
@@ -3522,7 +3527,11 @@ function _projContentEl() {
 }
 
 function renderProjectPRs() {
-  if (_nav.section === 'pr') return;  // don't clobber detail view
+  // Guard: only render PR list when the current nav is actually a PR-related view.
+  // Any other section owns #mobile-proj-content (mobile L2) or #proj-content (desktop),
+  // and renderProjectPRs() must not stomp on them.
+  const { section } = _nav;
+  if (section !== 'prs' && section !== 'pr' && section !== 'hub' && section !== '') return;
   const el = _listContentEl();
   const allPRs = getActivePRs();
   const totalLoading = activeProject === '__all__'
