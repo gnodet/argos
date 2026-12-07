@@ -3928,6 +3928,10 @@ async function loadWorktrees() {
   const managed = data.managed || [];
   const projects = data.projects || {};
 
+  // Sync project paths state
+  _wtProjects = { ...projects };
+  _renderWtProjects();
+
   const active = managed.filter(w => w.status === 'active' && w.exists);
   const stale = managed.filter(w => !w.exists);
   const lastCleanup = data.last_cleanup
@@ -3982,6 +3986,59 @@ async function cleanupWorktrees() {
   const r = await api('/worktrees/cleanup', { method: 'POST', body: {} });
   showToast(`Cleaned up ${r.removed} worktree(s)`, r.removed > 0 ? 'green' : 'accent');
   loadWorktrees();
+}
+
+// --- Project worktree path management ---
+let _wtProjects = {}; // {project: path}
+
+function _renderWtProjects() {
+  const tbody = document.getElementById('wt-projects-body');
+  if (!tbody) return;
+  const entries = Object.entries(_wtProjects);
+  if (entries.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No project paths configured — click + Add</td></tr>';
+    return;
+  }
+  tbody.innerHTML = entries.map(([proj, path]) => `<tr>
+    <td><input type="text" value="${escHtml(proj)}" data-orig="${escHtml(proj)}" class="wt-proj-name" style="width:120px;background:var(--bg2);border:1px solid var(--border);border-radius:3px;color:var(--fg1);padding:2px 6px;font-size:.82rem"></td>
+    <td><input type="text" value="${escHtml(path)}" class="wt-proj-path" style="width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:3px;color:var(--fg1);padding:2px 6px;font-size:.82rem;font-family:monospace"></td>
+    <td><button onclick="wtRemoveProjectRow(this)" style="background:var(--red);color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:.78rem">✕</button></td>
+  </tr>`).join('');
+}
+
+function wtAddProjectRow() {
+  _wtProjects[''] = '';
+  _renderWtProjects();
+  // focus the last name input
+  const inputs = document.querySelectorAll('.wt-proj-name');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function wtRemoveProjectRow(btn) {
+  const row = btn.closest('tr');
+  const nameInput = row.querySelector('.wt-proj-name');
+  const orig = nameInput?.dataset.orig || nameInput?.value || '';
+  delete _wtProjects[orig];
+  _renderWtProjects();
+}
+
+async function wtSaveProjects() {
+  // Collect current values from DOM
+  const rows = document.querySelectorAll('#wt-projects-body tr');
+  const updated = {};
+  rows.forEach(row => {
+    const name = row.querySelector('.wt-proj-name')?.value?.trim();
+    const path = row.querySelector('.wt-proj-path')?.value?.trim();
+    if (name && path) updated[name] = path;
+  });
+  const r = await api('/worktrees', { method: 'POST', body: updated });
+  if (r && !r.error) {
+    _wtProjects = updated;
+    showToast('Project paths saved', 'green');
+    loadWorktrees();
+  } else {
+    showToast(r?.error || 'Save failed', 'red');
+  }
 }
 
 // --- Settings ---

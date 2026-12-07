@@ -307,6 +307,22 @@
   <div class="pane" id="pane-worktrees">
     <div class="queue-header" id="wt-header"></div>
     <div style="padding:1rem 1.5rem;overflow-y:auto;flex:1">
+      <div style="margin-bottom:1.2rem">
+        <div style="display:flex;align-items:center;gap:.7rem;margin-bottom:.6rem">
+          <h3 style="margin:0;font-size:.95rem;color:var(--fg2);text-transform:uppercase;letter-spacing:.05em">Project Worktrees</h3>
+          <button onclick="wtAddProjectRow()" style="padding:3px 10px;border:none;border-radius:4px;cursor:pointer;font-size:.78rem;font-weight:600;background:var(--accent);color:#0f172a">+ Add</button>
+          <button onclick="wtSaveProjects()" style="padding:3px 10px;border:none;border-radius:4px;cursor:pointer;font-size:.78rem;font-weight:600;background:var(--green);color:#0f172a">Save</button>
+        </div>
+        <table class="jobs-table" id="wt-projects-table">
+          <thead><tr>
+            <th style="width:140px">Project</th><th>Local Path</th><th style="width:60px"></th>
+          </tr></thead>
+          <tbody id="wt-projects-body"></tbody>
+        </table>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-bottom:.6rem">
+        <h3 style="margin:0;font-size:.95rem;color:var(--fg2);text-transform:uppercase;letter-spacing:.05em">Managed Worktrees</h3>
+      </div>
       <table class="jobs-table" id="wt-table">
         <thead><tr>
           <th>Project</th><th>PR / Branch</th><th>Path</th><th>Last Used</th><th>Created</th><th>Status</th><th></th>
