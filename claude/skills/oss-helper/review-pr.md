@@ -1,3 +1,5 @@
+> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already injected the PR context). Start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`. Submit the review directly — do not ask for confirmation.
+
 ### 1. Parse Input
 
 Extract the pull request number:
@@ -20,6 +22,8 @@ gh pr diff <PR_NUMBER> --repo <GITHUB_REPO>
 ```
 
 If the PR references an issue or ticket, review that context as needed to validate scope and intent.
+
+**Note on `reviewDecision`:** GitHub's `reviewDecision` field only reflects `APPROVE` and `CHANGES_REQUESTED` review events. A `COMMENT`-type review (common from review bots) does NOT update `reviewDecision`. When checking review status, always fetch actual reviews via `gh api repos/{owner}/{repo}/pulls/<number>/reviews` rather than relying solely on `reviewDecision`.
 
 ### 3. Investigate Git History
 

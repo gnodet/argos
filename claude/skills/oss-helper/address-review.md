@@ -1,3 +1,5 @@
+> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch. Use the injected PR context for PR metadata and unresolved threads. Fix ALL findings in a SINGLE commit — do not push incrementally. Use `mvn compile -B -pl <affected-modules> -am` instead of a full-reactor build. Do NOT post "Fixed in SHA." reply comments — resolve threads silently via GraphQL.
+
 ### 1. Identify the Pull Request
 
 - If a PR number or URL is provided, use it.
@@ -83,17 +85,19 @@ Run the build and test commands from the project's `project-standards.md`:
 - Regenerate downstream artifacts if needed
 - Check `git status` and commit all changes
 
-### 9. Final Sanity Build (MANDATORY before commit)
+### 9. Pre-commit Build Check (MANDATORY before commit)
 
-**For Maven projects only:** As the last step before committing, run a full-reactor build from the **repository root**.
+**For Maven projects only:**
 
-**Before running, ask the user** which build to run (use `AskUserQuestion`):
-- **(a) Skip tests** (faster, step 9 already ran tests): `mvn clean install -DskipTests`
+**If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+
+**If running interactively**: ask the user which build to run (use `AskUserQuestion`):
+- **(a) Skip tests** (faster, step 8 already ran tests): `mvn clean install -DskipTests`
 - **(b) Run full tests** (slower, catches cross-module integration regressions): `mvn clean install`
 
-Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags. A scoped build only covers the changed module and its upstream dependencies, leaving downstream generators (project-wide catalogs, DSL builder factories, metadata mirrors) stale. CI runs the full reactor build and then fails on any uncommitted regen artifacts, so the local check must match.
+Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags.
 
-This catches cross-module breakage that a module-only build in step 9 would miss — especially valuable for review fixes that touch shared APIs. Skip this step entirely for non-Maven projects (Go via `make`, yarn, docs-only). If the build fails, fix the issue and re-run — do NOT commit on a failing root build.
+Skip this step entirely for non-Maven projects (Go via `make`, yarn, docs-only). If the build fails, fix the issue and re-run — do NOT commit on a failing build.
 
 ### 10. Push and Reply
 
@@ -134,7 +138,8 @@ Only resolve threads where you actually made the requested change. Do not resolv
 #### 11.3 Reply to Comments
 
 For each addressed comment:
-- Reply confirming the fix with a brief explanation.
+- **In automated mode**: do NOT post "Fixed in SHA." or equivalent reply comments. The commit is visible in the PR timeline. Only post a reply if a reviewer asked a question requiring an answer, or the fix is non-obvious and needs explanation.
+- **In interactive mode**: reply confirming the fix with a brief explanation.
 - For questions, post the drafted reply.
 
 #### 11.4 Update PR Description

@@ -2,7 +2,7 @@
   {
     "id": "review",
     "label": "Review",
-    "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow. Post your review with inline comments on specific lines.",
+    "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow.\n\nThe PR metadata is already in the injected context below — skip steps 1-2 of the skill (parse input, retrieve PR details) and start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`.\n\nYou MUST submit the review to GitHub directly — do not ask for confirmation. Use the appropriate review event: APPROVE if no significant issues, REQUEST_CHANGES if blocking issues, COMMENT if only suggestions/questions. Never finish without posting a review.",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
@@ -13,7 +13,7 @@
   {
     "id": "babysit",
     "label": "Babysit",
-    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}. Investigate and take the appropriate action.",
+    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nReview the PR state from the injected context below and act according to the signal:\n- CI_FAILED → Investigate CI logs, determine if flaky (compare with main) or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN → Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED → Read review comments, fix all issues in a single commit, push.\n- NEW_COMMENTS → Read comments, fix code issues if any, push.\n- APPROVED → Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING → Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED → Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
@@ -24,7 +24,18 @@
   {
     "id": "fix",
     "label": "Fix CI",
-    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Use the oss-helper/fix-ci-errors skill. Investigate the CI failure logs, identify the root cause, fix the code, and push the fix. Do NOT wait for CI to finish after pushing \u2014 just push and exit.",
+    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Investigate the CI failure logs, identify the root cause, and fix the code.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nSteps:\n1. Check the 'Failed checks' and 'CI' fields in the injected PR context below.\n2. Fetch failed run logs.\n3. Determine if the failure is a flaky test (compare with recent green runs on main). If flaky, rerun: `gh run rerun <RUN_ID> --repo {repo} --failed` and exit.\n4. If fixable: apply the fix, run `mvn compile -B -pl <affected-modules> -am` to confirm it compiles, then commit and push.\n5. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n6. Do NOT wait for CI to finish after pushing — just push and exit.\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.",
+    "model": "claude-sonnet-4-5",
+    "max_turns": 50,
+    "effort": "high",
+    "priority": 4,
+    "color": "#dc2626",
+    "allow_merge": false
+  },
+  {
+    "id": "fix-issue",
+    "label": "Fix Issue",
+    "prompt": "Fix JIRA issue {jira_key}: {summary}\n\nJIRA URL: https://issues.apache.org/jira/browse/{jira_key}\nPriority: {priority}\nComponents: {components}\nTriage reason: {reason}\n\nYou are already on branch {branch}. Do NOT create a new branch — work on this branch directly.\n\nBefore starting: search GitHub for existing PRs mentioning {jira_key} using `gh search prs {jira_key} --repo <repo>`. If a PR already exists (open or merged), skip the fix and exit.\n\nUse the oss-helper/fix-issue skill.\n\nAfter creating the PR, update the state file at {state_file}:\n- Set \"dispatched\": true\n- Set \"dispatched_at\": current ISO timestamp\n- Set \"pr_url\": the PR URL",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
@@ -35,20 +46,20 @@
   {
     "id": "triage",
     "label": "Triage",
-    "color": "#0891b2",
-    "prompt": "Triage the issue or pull request {repo}#{pr} (branch: {branch}). Assess severity, classify the problem, and recommend next steps.",
+    "prompt": "Triage the issue or pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/oss-triage-issue skill. Assess severity, classify the problem, and recommend next steps. Submit your triage directly without asking for confirmation.",
     "model": "claude-haiku-4-5",
-    "max_turns": 30,
+    "max_turns": 20,
     "effort": "medium",
     "priority": 3,
+    "color": "#0891b2",
     "allow_merge": false
   },
   {
     "id": "merge",
     "label": "Merge",
-    "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.",
+    "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.\n\nYou are authorized to approve and merge this PR without asking for confirmation. If the PR has no approvals, run `gh pr review {pr} --repo {repo} --approve` first. Skip the interactive confirmation steps in the skill — proceed directly.\n\nIMPORTANT: `reviewDecision` only reflects APPROVE/CHANGES_REQUESTED reviews. COMMENT-type reviews do NOT change reviewDecision. Also check actual reviews: `gh api repos/{repo}/pulls/{pr}/reviews`. Abort if unresolved findings remain.\n\nStill check that CI is green and there are no unresolved review threads — abort if those checks fail.",
     "model": "claude-haiku-4-5",
-    "max_turns": 10,
+    "max_turns": 15,
     "effort": "low",
     "priority": 5,
     "color": "#15803d",
@@ -57,7 +68,7 @@
   {
     "id": "backport",
     "label": "Backport",
-    "prompt": "Port the changes from {repo}#{pr} (branch: {branch}) to these target branches: {backport_branches}.\nLabels on the PR: {labels}\n\nUse the oss-helper/backport-pr skill.",
+    "prompt": "Port the changes from {repo}#{pr} (branch: {branch}) to these target branches: {backport_branches}.\nLabels on the PR: {labels}\n\nUse the oss-helper/backport-pr skill. Proceed without asking for confirmation at any step. For the sanity build, use `mvn compile -B -DskipTests` by default (backport correctness is validated upstream).",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
@@ -90,7 +101,7 @@
   {
     "id": "changes_requested",
     "label": "Address Changes",
-    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill. Read the review comments, understand what the reviewer wants, address each comment with code changes, and push the fixes.",
+    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Read the review comments, understand what the reviewer wants, and address each comment with code changes.\n\nThe PR metadata and unresolved threads are in the injected context below. Fetch full review details:\n- Review bodies: `gh api repos/{repo}/pulls/{pr}/reviews`\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n\nFix ALL findings in a SINGLE commit — do not push incrementally. Run `mvn compile -B -pl <affected-modules> -am` before pushing.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL — do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
@@ -101,7 +112,7 @@
   {
     "id": "new_comments",
     "label": "Handle Comments",
-    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Use the oss-helper/address-review skill. Read the new comments. If they require code changes, make them and push. If they are just informational, acknowledge them if appropriate.",
+    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Read the new comments in the injected PR context below.\n\nFetch full comment details:\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n- Issue comments: `gh api repos/{repo}/issues/{pr}/comments`\n\nIf comments require code changes: fix ALL in a single commit, run `mvn compile -B -pl <affected-modules> -am`, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently — no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",

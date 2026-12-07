@@ -117,13 +117,15 @@ If cherry-pick **fails with conflicts**:
 
 ### 7. Sanity Build (MANDATORY before push)
 
-For **Maven projects**, verify the cherry-picked commits build cleanly on the target branch before pushing. From the **repository root**.
+For **Maven projects**, verify the cherry-picked commits build cleanly on the target branch before pushing.
 
-**Before running, ask the user** which build to run (use `AskUserQuestion`):
-- **(a) Skip tests** (default for backports — backport correctness is assumed to be validated upstream; the goal is a compile-and-wire sanity check across the full reactor): `mvn clean install -DskipTests`
+**If running in automated mode** (ForgeBot gateway): run `mvn compile -B -DskipTests` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+
+**If running interactively**: ask the user which build to run (use `AskUserQuestion`):
+- **(a) Skip tests** (default for backports — backport correctness is assumed to be validated upstream): `mvn clean install -DskipTests`
 - **(b) Run full tests** (slower, useful when the maintenance branch differs significantly from main): `mvn clean install`
 
-Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags. A scoped build only covers the changed module and its upstream dependencies, leaving downstream generators (project-wide catalogs, DSL builder factories, metadata mirrors) stale.
+Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags.
 
 This catches API drift between the source and target branches (e.g., a method used by the backport was renamed on the target branch).
 
@@ -137,7 +139,7 @@ If the build fails:
    git branch -D backport/<PR_NUMBER>-to-<TARGET_BRANCH_SLUG>
    ```
    and inform the user which prerequisite is missing.
-3. Do NOT push on a failing root build.
+3. Do NOT push on a failing build.
 
 ### 8. Push the Backport Branch
 

@@ -117,9 +117,11 @@ Read branch naming and commit format from the project's `project-guidelines.md`.
    - For projects with module-specific builds (camel-core): run formatting in the module directory first, then test
    - For other projects: run `mvn verify` from root
 
-4. **Full Build Sanity Check (MANDATORY before commit)**: Regardless of project type, run a full build from the **repository root** before committing. This catches cross-module breakage that a module-only build in step 3 would miss and triggers any project-wide code generation (catalogs, DSL factories, metadata mirrors, schemas, etc.) that downstream modules produce from your changes.
+4. **Pre-commit Build Check (MANDATORY before commit)**:
 
-   **Before running, ask the user** which build mode to use (use `AskUserQuestion`):
+   **If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+
+   **If running interactively**: ask the user which build mode to use (use `AskUserQuestion`):
    - **(a) Skip tests** (faster, recommended when step 3 already ran tests)
    - **(b) Run full tests** (slower, catches cross-module integration regressions)
 
@@ -135,9 +137,9 @@ Read branch naming and commit format from the project's `project-guidelines.md`.
    | Cargo      | `cargo build` | `cargo test` |
    | none / docs-only | skip this step | skip this step |
 
-   **Critical (Maven):** This is a **full reactor build**. Do NOT add `-pl` or `-am` flags — a scoped build only covers the changed module and its upstream dependencies, leaving downstream generators (e.g. project-wide catalogs, DSL builder factories, metadata mirrors) stale. CI runs the full reactor build and then fails on any uncommitted regen artifacts, so the local check must match.
+   **Critical (Maven, interactive only):** This is a **full reactor build**. Do NOT add `-pl` or `-am` flags — a scoped build only covers the changed module and its upstream dependencies, leaving downstream generators stale.
 
-   If the build fails, fix the issue and re-run — do NOT commit on a failing root build.
+   If the build fails, fix the issue and re-run — do NOT commit on a failing build.
 
    After the build succeeds, run `git status` and inspect newly-modified files. All regenerated files that are related to the fix (catalogs, endpoint DSLs, metadata, schemas, etc.) MUST be included in the commit. Revert any unrelated regen artifacts that come from stale upstream state — do NOT commit them.
 

@@ -1,3 +1,5 @@
+> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch or PR — fix the code in place on the current branch. Use the injected PR context for CI status and failed checks. Skip the Final Sanity Build interactive prompt — use `mvn compile -B -pl <affected-modules> -am` instead.
+
 ### 1. Parse Input
 
 - If a run ID is provided, use it directly.
@@ -25,7 +27,7 @@ gh run view <RUN_ID> --repo <REPO> --json jobs
 
 Then download logs for specific failed jobs individually.
 
-### 3. Check Git History for Recent Changes
+### 3. Check Git History and Detect Flaky Tests
 
 Before analyzing errors, check if a recent commit may have introduced the failure:
 
@@ -41,6 +43,16 @@ Correlate the failed files/modules with recent changes. This helps distinguish b
 - **Regressions** introduced by a recent commit (fix the commit)
 - **Pre-existing issues** exposed by a change (may need deeper investigation)
 - **Flaky/infrastructure failures** unrelated to code changes
+
+**Flaky test detection:** Compare with recent green runs on main to determine if the failure is flaky:
+```bash
+gh run list --repo <REPO> --branch main --status success --limit 3 --json databaseId --jq '.[].databaseId'
+```
+If the same test passes on main with no relevant code changes, it's likely flaky. In that case, rerun the failed jobs instead of fixing:
+```bash
+gh run rerun <RUN_ID> --repo <REPO> --failed
+```
+Report the rerun and exit — do not attempt a code fix for flaky tests.
 
 ### 4. Analyze Errors
 
@@ -118,15 +130,17 @@ Read branch naming and commit format from the project's `project-guidelines.md`.
    - For projects with module-specific builds: run in the affected module directory
    - For other projects: run from root
 
-4. **Final Sanity Build (MANDATORY before commit)** (Maven projects only): As the last step before committing, run a full-reactor build from the **repository root**.
+4. **Pre-commit Build Check (MANDATORY before commit)** (Maven projects only):
 
-   **Before running, ask the user** which build to run (use `AskUserQuestion`):
+   **If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+
+   **If running interactively**: ask the user which build to run (use `AskUserQuestion`):
    - **(a) Skip tests** (faster, recommended when step 3 already ran tests): `mvn clean install -DskipTests`
    - **(b) Run full tests** (slower, catches cross-module integration regressions): `mvn clean install`
 
-   Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags. A scoped build only covers the changed module and its upstream dependencies, leaving downstream generators (project-wide catalogs, DSL builder factories, metadata mirrors) stale. CI runs the full reactor build and then fails on any uncommitted regen artifacts, so the local check must match.
+   Do NOT pick a default silently — wait for the user's choice. Both options run the **full reactor build** — do NOT add `-pl` or `-am` flags.
 
-   This catches cross-module breakage that a module-only build in step 3 would miss. Skip this step entirely for non-Maven projects (Go via `make`, yarn, docs-only). If the build fails, fix the issue and re-run — do NOT commit on a failing root build.
+   Skip this step entirely for non-Maven projects (Go via `make`, yarn, docs-only). If the build fails, fix the issue and re-run — do NOT commit on a failing build.
 
 5. **Commit**: Use the CI-issue commit format from the project's `project-guidelines.md`
 
