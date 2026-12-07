@@ -818,7 +818,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             added = new_repos - old_repos
             removed = old_repos - new_repos
             for repo in added:
-                existing = [w for w in signals.list_watches() if w["repo"] == repo and w["pr"] == 0 and w["route") == "argos"]
+                existing = [w for w in signals.list_watches() if w["repo"] == repo and w["pr"] == 0 and w["route"] == "argos"]
                 if not existing:
                     signals.add_watch({"repo": repo, "pr": 0, "route": "argos", "signals": ["*"]})
                     log.info("Auto-registered listener for new repo %s", repo)
