@@ -4541,7 +4541,7 @@ async function loadWorktrees() {
       : '';
     const statusColor = !w.exists ? 'var(--red)' : w.status === 'active' ? 'var(--green)' : 'var(--fg3)';
     const statusText = !w.exists ? 'missing' : w.status;
-    const shortPath = w.path.replace(/^.*\.forgebot\/worktrees\//, '');
+    const shortPath = w.path.replace(/^.*\.argos\/worktrees\//, '');
     return `<tr>
       <td><strong>${escHtml(w.project)}</strong></td>
       <td>${prLink} ${branchBadge}</td>
@@ -4849,7 +4849,7 @@ async function openActionEditor(actionId) {
       <span style="font-size:.72rem;color:var(--fg3)">System prompt allows this action to merge PRs</span>
     </div>
     <details style="margin-top:.75rem;border:1px solid var(--bg3);border-radius:6px;padding:.5rem .75rem">
-      <summary style="cursor:pointer;font-size:.8rem;font-weight:600;color:var(--fg2);user-select:none">Context prefetch <span style="font-size:.7rem;font-weight:400;color:var(--fg3)">(written to .forgebot-context.md before Claude starts)</span></summary>
+      <summary style="cursor:pointer;font-size:.8rem;font-weight:600;color:var(--fg2);user-select:none">Context prefetch <span style="font-size:.7rem;font-weight:400;color:var(--fg3)">(written to .argos-context.md before Claude starts)</span></summary>
       <div style="margin-top:.6rem;display:flex;flex-direction:column;gap:.35rem">
         <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
           <input type="checkbox" id="ae-ctx-diff" ${ctx.inject_diff ? 'checked' : ''} style="flex:0;width:auto">

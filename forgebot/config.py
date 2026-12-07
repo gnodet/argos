@@ -68,7 +68,7 @@ _AUTOMATED_SESSION_TYPES = {"review"}
 _READ_ONLY_SESSION_TYPES = {"review"}
 _MANAGED_WT_BASE = Path(os.environ.get(
     "FORGEBOT_WORKTREE_DIR",
-    str(Path.home() / ".forgebot" / "worktrees"),
+    str(Path.home() / ".argos" / "worktrees"),
 ))
 
 

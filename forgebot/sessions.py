@@ -44,11 +44,11 @@ _active_sessions: dict[str, dict] = {}  # session_id → runtime state
 
 
 def _read_result_file(session: dict) -> dict | None:
-    """Read .forgebot/result.json from the session worktree. Returns parsed dict or None."""
+    """Read .argos/result.json from the session worktree. Returns parsed dict or None."""
     worktree = session.get("worktree", "")
     if not worktree:
         return None
-    result_path = Path(worktree) / ".forgebot" / "result.json"
+    result_path = Path(worktree) / ".argos" / "result.json"
     if not result_path.exists():
         log.debug("No result file at %s", result_path)
         return None
@@ -164,7 +164,7 @@ def _run_session(session_id: str, session: dict) -> None:
             )
             if ctx_content:
                 from pathlib import Path as _Path
-                ctx_file = _Path(worktree) / ".forgebot-context.md"
+                ctx_file = _Path(worktree) / ".argos-context.md"
                 ctx_file.write_text(ctx_content, encoding="utf-8")
                 log.info("Session %s: wrote context file (%d bytes) → %s",
                          session_id, len(ctx_content), ctx_file)
@@ -367,7 +367,7 @@ def _run_session(session_id: str, session: dict) -> None:
     else:
         status = "error"
 
-    # Read .forgebot/result.json from the worktree (written by the agent)
+    # Read .argos/result.json from the worktree (written by the agent)
     result_data = _read_result_file(session)
     if result_data:
         result_status = result_data.get("status", "")

@@ -8,12 +8,12 @@ A Claude Code session orchestrator with an embedded PR gateway. It monitors GitH
 GitHub (webhooks / polling)
         │
         ▼
-  forgebot.py              Single-file Python daemon (:8747)
+  argos.py              Single-file Python daemon (:8747)
   ├── Signal detection     Translates GitHub events into signals
   ├── Dispatch rules       Routes signals to job types (review, babysit, merge, ...)
   ├── Job queue            Priority queue with coalescing and concurrency control
   ├── Worker pool          Spawns Claude Code sessions (claude --print, --resume)
-  ├── Web UI               Real-time dashboard (forgebot-ui.html, hot-reloaded)
+  ├── Web UI               Real-time dashboard (argos-ui.html, hot-reloaded)
   ├── Cron scheduler       Periodic tasks (triage, digests, reconciliation)
   └── PR cache             ETag-based GraphQL cache for all tracked repos
 ```
@@ -53,13 +53,13 @@ Each signal maps to a job type, which maps to an action with a prompt, model, tu
 | `merge` | 5 | Approve + squash-merge when ready |
 | `backport` | 6 | Cherry-pick to maintenance branches |
 
-Actions are defined in `forgebot-actions.json` and editable in the Settings UI.
+Actions are defined in `argos-actions.json` and editable in the Settings UI.
 
 ## Quick Start
 
 ### Prerequisites
 
-- Python 3.11+ (stdlib only for forgebot itself)
+- Python 3.11+ (stdlib only for argos itself)
 - `claude` CLI installed and authenticated
 - `gh` CLI installed and authenticated
 - GitHub token with `repo` scope
@@ -82,17 +82,17 @@ FORGEBOT_WEBHOOK_SECRET=...
 ### Start / Stop / Restart
 
 ```bash
-# Start as a daemon (backgrounds itself, writes PID to forgebot.pid)
-python3 forgebot.py start
+# Start as a daemon (backgrounds itself, writes PID to argos.pid)
+python3 argos.py start
 
 # Stop gracefully (waits for running sessions to finish)
-python3 forgebot.py stop
+python3 argos.py stop
 
 # Restart (stop + start)
-python3 forgebot.py restart
+python3 argos.py restart
 
 # Run in foreground (for debugging)
-python3 forgebot.py
+python3 argos.py
 ```
 
 The web UI is at **http://localhost:8747**.
@@ -107,7 +107,7 @@ The web UI is at **http://localhost:8747**.
 | `FORGEBOT_BOT_USER` | `gnodet-bot` | GitHub username for the bot |
 | `FORGEBOT_COALESCE_WINDOW` | `15` | Signal coalesce window (seconds) |
 | `FORGEBOT_GH_PORT` | `8646` | GitHub webhook receiver port |
-| `FORGEBOT_WORKTREE_DIR` | `~/.forgebot/worktrees` | Git worktree directory |
+| `FORGEBOT_WORKTREE_DIR` | `~/.argos/worktrees` | Git worktree directory |
 
 ## Project Structure
 
@@ -115,35 +115,35 @@ The web UI is at **http://localhost:8747**.
 
 | File | Purpose |
 |------|---------|
-| `forgebot.py` | Main daemon — everything in one file |
-| `forgebot-ui.html` | Web UI (hot-reloaded on change) |
+| `argos.py` | Main daemon — everything in one file |
+| `argos-ui.html` | Web UI (hot-reloaded on change) |
 | `.env` | Environment variables (not committed) |
 
 ### State Files (auto-generated, gitignored)
 
 | File | Purpose |
 |------|---------|
-| `forgebot.db` | SQLite — session history, output logs, cost tracking |
-| `forgebot.pid` | Daemon PID |
-| `forgebot.log` | Log file |
-| `forgebot-pr-cache.json` | Cached PR data from GitHub GraphQL |
-| `forgebot-registry.json` | Active PR watchers and listener state |
-| `forgebot-jira-state.json` | JIRA triage state |
+| `argos.db` | SQLite — session history, output logs, cost tracking |
+| `argos.pid` | Daemon PID |
+| `argos.log` | Log file |
+| `argos-pr-cache.json` | Cached PR data from GitHub GraphQL |
+| `argos-registry.json` | Active PR watchers and listener state |
+| `argos-jira-state.json` | JIRA triage state |
 
 ### Configuration Files (editable via UI Settings)
 
 | File | Purpose |
 |------|---------|
-| `forgebot-actions.json` | Action definitions (prompt, model, priority, turns) |
-| `forgebot-dispatch-rules.json` | Signal → action routing rules |
-| `forgebot-rules.json` | Prompt templates (overrides defaults) |
-| `forgebot-projects.json` | Project → repo mappings |
-| `forgebot-worktrees.json` | Managed git worktrees |
-| `forgebot-crons.json` | Scheduled tasks |
+| `argos-actions.json` | Action definitions (prompt, model, priority, turns) |
+| `argos-dispatch-rules.json` | Signal → action routing rules |
+| `argos-rules.json` | Prompt templates (overrides defaults) |
+| `argos-projects.json` | Project → repo mappings |
+| `argos-worktrees.json` | Managed git worktrees |
+| `argos-crons.json` | Scheduled tasks |
 
 ### Skills
 
-Claude Code skills used by forgebot sessions, located in `claude/skills/`:
+Claude Code skills used by Argos sessions, located in `claude/skills/`:
 
 | Skill | Used By |
 |-------|---------|

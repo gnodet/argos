@@ -601,7 +601,7 @@ def _get_system_prompt(project: str = "", job_type: str = "") -> str:
         )
     if action and action.get("context"):
         base += (
-            "\n\nA pre-fetched context file is available at `.forgebot-context.md` in your "
+            "\n\nA pre-fetched context file is available at `.argos-context.md` in your "
             "working directory. Read it before starting — it contains the full diff, commits, "
             "review comments, and unresolved threads for this PR. Do not re-fetch data that is "
             "already present in that file."
@@ -675,7 +675,7 @@ def _truncate(text: str, max_bytes: int, label: str = "content") -> str:
 def _fetch_job_context(job_type: str, signal_name: str, repo: str, pr: int, branch: str,
                        pr_data: dict, worktree: str) -> str:
     """
-    Build the content for .forgebot-context.md based on the action's context config.
+    Build the content for .argos-context.md based on the action's context config.
     Returns the markdown string (empty string if nothing to fetch).
     """
     # Resolve action context config — check signal action first, then job type action
