@@ -1078,7 +1078,7 @@ async function loadJobs(append = false) {
       {key:'session',label:'Session'},
       {key:'created_at',label:'Created'},
     ];
-    _colFilterCallbacks[TID] = () => _renderJobsTable(_jobsAll, _jobsTotal);
+    _colFilterCallbacks[TID] = () => { _renderJobsTable(_jobsAll, _jobsTotal); _pushFilterHash(); };
     // Collect unique filter values
     for (const c of jobCols) {
       if (!c.filter) continue;
@@ -1131,17 +1131,27 @@ function _renderJobsTable(jobs, totalJobs) {
     const waitTime = j.started_at && j.created_at ? j.started_at - j.created_at : (j.status === 'queued' ? now - j.created_at : null);
     const runTime = j.finished_at && j.started_at ? j.finished_at - j.started_at : (j.status === 'running' && j.started_at ? now - j.started_at : null);
     const waitClass = waitTime > 300 ? 'color:var(--red)' : waitTime > 60 ? 'color:var(--orange)' : '';
-    return `<tr>
+    const result = j.result || {};
+    const summary = result.summary || '';
+    const blockedReason = j.blocked_reason || (result.blocker && result.blocker.message) || '';
+    const nextSteps = (result.next_steps || []).slice(0, 3);
+    // Popup body — richer now with result file data
+    const popupSummary = summary ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);white-space:pre-wrap">${escHtml(summary.slice(0,300))}${summary.length>300?'…':''}</div>` : '';
+    const popupBlocker = blockedReason ? `<div style="margin-top:.3rem;color:var(--orange);font-size:.75rem"><strong>Blocked:</strong> ${escHtml(blockedReason.slice(0,200))}</div>` : '';
+    const popupNextSteps = nextSteps.length ? `<div style="margin-top:.3rem;font-size:.72rem;color:var(--fg3)"><strong>Next:</strong> ${nextSteps.map(s => escHtml(s)).join(' · ')}</div>` : '';
+    const popupLegacy = !summary && j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : '';
+    const unblockBtn = j.status === 'blocked' ? `<button class="btn-sm btn-warn" onclick="openUnblockModal(${j.id}, '${escHtml(blockedReason).replace(/'/g,'\'')}');event.stopPropagation()" title="Provide response to unblock">Unblock</button>` : '';
+    return `<tr class="${j.status === 'blocked' ? 'job-blocked' : j.status === 'budget' ? 'job-budget' : ''}">
       <td>#${j.id}</td>
       <td><span class="priority-badge ${PRIORITY_COLORS[j.priority]||'p3'}">${PRIORITY_LABELS[j.priority]||j.priority}</span></td>
       <td><span class="type-badge ${j.type}">${j.type}</span></td>
       <td>${j.repo ? `<a href="https://github.com/${j.repo}" target="_blank">${j.repo}</a>` : '—'}</td>
       <td>${j.pr ? `<a href="#${j.repo}/prs/${j.pr}">#${j.pr}</a>` : '—'}</td>
       <td>${j.signal || '—'}</td>
-      <td><span class="status-dot ${j.status}"></span> ${j.status}</td>
+      <td><span class="status-dot ${j.status}"></span> ${j.status}${unblockBtn}</td>
       <td style="${waitClass}">${formatDuration(waitTime)}</td>
       <td>${formatDuration(runTime)}</td>
-      <td>${j.session_id ? `<span class="hover-popup"><a href="#chat/${j.session_id}" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
+      <td>${j.session_id ? `<span class="hover-popup"><a href="#chat/${j.session_id}" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${popupSummary}${popupBlocker}${popupNextSteps}${popupLegacy}</span></span>` : '—'}</td>
       <td title="${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''}">${formatAge(j.created_at)}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="11" class="empty-state">No jobs</td></tr>';
@@ -1366,15 +1376,8 @@ function mobileGoBack() {
     navigateBack(); return;
   }
 
-  // Other panes: slide back to projects hub if a project is selected
-  if (activeProject !== '__all__') {
-    _mobileSlideInFromLeft('projects', () => {
-      navigateTo('hub', activeProject, null, false);
-    });
-  } else {
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl) switchMainTab(tabEl);
-  }
+  // Global panes (settings, gateway, crons, costs, etc.) → back to Projects hub
+  _deskNavGlobal('projects');
 }
 
 // Animate target pane sliding in from the left, then run callback
@@ -1440,11 +1443,24 @@ async function _fetchIssueCountForHub(repo) {
   if (_hubIssueFetchInFlight.has(repo)) return;
   _hubIssueFetchInFlight.add(repo);
   try {
-    const data = await api(`/issues?repo=${encodeURIComponent(repo)}&state=OPEN`);
+    // Use /api/items which returns total_count from GitHub GraphQL
+    const data = await api(`/items?repo=${encodeURIComponent(repo)}&type=issue&state=OPEN&limit=50`);
     if (!_issuesData) _issuesData = {};
-    _issuesData[repo] = data.issues || [];
-    // Re-render hub if still showing this repo
+    _issuesData[repo] = data.items || [];
+    // Store total_count in _itemsPages so _getIssueTotal picks it up
+    const st = _getItemsState(repo, 'issue');
+    if (data.total_count != null) st.total_count = data.total_count;
+    if (!st.items.length) {
+      st.items = data.items || [];
+      st.next_cursor = data.next_cursor || null;
+      st.has_more = !!data.has_more;
+    }
+    // Re-render hub if still showing this repo (mobile + desktop)
     if (activeProject === repo) renderMobileProjectHub(repo);
+    if (!isMobile() && _nav.section === 'hub' && _nav.repo === repo) {
+      const contentEl = document.getElementById('proj-content');
+      if (contentEl) renderDeskProjectHub(repo, contentEl);
+    }
   } catch(e) {
     // silently ignore — hub will just keep showing '…'
   } finally {
@@ -2183,6 +2199,232 @@ function _renderIssuesInto(el) {
   }
 }
 
+// --- PredicateEngine — shared filtering primitives ───────────────────────────
+//
+// A predicate describes a condition on a context dict:
+//   { field: 'author', op: 'eq',       value: 'gnodet' }
+//   { field: 'labels', op: 'contains', value: 'port/main' }
+//   { field: 'base_branch', op: 'matches', value: 'camel-4\\..*' }
+//   { field: 'ci',    op: 'in',        value: ['failure', 'pending'] }
+//   { field: 'files', op: 'any_matches', value: '.*\\.md' }
+//   { op: 'and', predicates: [...] }
+//   { op: 'or',  predicates: [...] }
+//   { op: 'not', predicate:  {...} }
+//
+// evaluate(predicate, ctx) → bool
+// toColFilter(predicate)   → { tableId, col, vals } | null   (UI integration)
+
+const PredicateEngine = (() => {
+  function _getField(ctx, field) {
+    // Support dot notation: 'checks.conclusion'
+    return field.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx);
+  }
+
+  function evaluate(pred, ctx) {
+    if (!pred) return true;
+    const { op, field, value, predicates, predicate } = pred;
+
+    // Logical combinators
+    if (op === 'and') return (predicates || []).every(p => evaluate(p, ctx));
+    if (op === 'or')  return (predicates || []).some(p => evaluate(p, ctx));
+    if (op === 'not') return !evaluate(predicate, ctx);
+
+    // Leaf predicates
+    const actual = _getField(ctx, field);
+    switch (op) {
+      case 'eq':
+        return String(actual ?? '') === String(value ?? '');
+      case 'ne':
+        return String(actual ?? '') !== String(value ?? '');
+      case 'in': {
+        const arr = Array.isArray(value) ? value : [value];
+        return arr.map(String).includes(String(actual ?? ''));
+      }
+      case 'not_in': {
+        const arr = Array.isArray(value) ? value : [value];
+        return !arr.map(String).includes(String(actual ?? ''));
+      }
+      case 'contains': {
+        // actual is an array: check if any element matches value
+        const list = Array.isArray(actual) ? actual : (actual != null ? [actual] : []);
+        return list.some(v => String(v) === String(value));
+      }
+      case 'matches': {
+        // regex match
+        try { return new RegExp(value).test(String(actual ?? '')); } catch { return false; }
+      }
+      case 'any_matches': {
+        // any element of an array field matches regex
+        const list = Array.isArray(actual) ? actual : (actual != null ? [actual] : []);
+        try {
+          const re = new RegExp(value);
+          return list.some(v => re.test(String(v)));
+        } catch { return false; }
+      }
+      case 'gt':  return Number(actual) >  Number(value);
+      case 'gte': return Number(actual) >= Number(value);
+      case 'lt':  return Number(actual) <  Number(value);
+      case 'lte': return Number(actual) <= Number(value);
+      case 'exists': return actual != null && actual !== '';
+      case 'missing': return actual == null || actual === '';
+      default: return false;
+    }
+  }
+
+  /**
+   * Convert a list of leaf predicates to the _colFilters format used by the UI tables.
+   * Returns a patch object: { [fKey]: Set<string> } to be merged into _colFilters.
+   * Only 'eq' and 'in' on simple fields are supported (others return null entry).
+   */
+  function toColFilters(predicates, tableId) {
+    const patch = {};
+    for (const pred of predicates) {
+      const { op, field, value } = pred;
+      if (!field || !op) continue;
+      const fKey = `${tableId}.${field}`;
+      if (op === 'eq') {
+        patch[fKey] = new Set([String(value)]);
+      } else if (op === 'in') {
+        const arr = Array.isArray(value) ? value : [value];
+        patch[fKey] = new Set(arr.map(String));
+      }
+    }
+    return patch;
+  }
+
+  /**
+   * Build a PR context dict from a PR object (for dispatch rule evaluation).
+   * Maps PR fields to the predicate namespace.
+   */
+  function prContext(pr) {
+    return {
+      repo:        pr.repo || '',
+      author:      pr.author || '',
+      base_branch: pr.base_ref || pr.base_branch || '',
+      head_branch: pr.head_ref || pr.head_branch || '',
+      title:       pr.title || '',
+      labels:      (pr.labels || []).map(l => l.name || l),
+      ci:          pr.ci || 'none',
+      state:       pr.state || 'open',
+      draft:       pr.draft || false,
+      number:      pr.number || 0,
+      files:       pr.files || [],
+    };
+  }
+
+  /**
+   * Filter a list of PRs by a predicate. Convenience wrapper.
+   */
+  function filterPRs(prs, pred) {
+    if (!pred) return prs;
+    return prs.filter(pr => evaluate(pred, prContext(pr)));
+  }
+
+  return { evaluate, toColFilters, prContext, filterPRs };
+})();
+
+// --- Filter URL serialization ---
+
+/** Table IDs that serialize their filters+sort+search to the hash. */
+const _FILTER_URL_TABLES = {
+  'prs':      { tableId: 'pr-table',  searchId: 'pf-search' },
+  'issues':   { tableId: 'issues-table', searchId: 'issues-search' },
+  'jobs':     { tableId: 'jobs',      searchId: null },
+  'sessions': { tableId: 'sessions',  searchId: null },
+};
+
+/** Serialize active filters/sort/search for the current nav section to a query string. */
+function _serializeFilterQS() {
+  const cfg = _FILTER_URL_TABLES[_nav.section];
+  if (!cfg) return '';
+  const { tableId, searchId } = cfg;
+  const parts = [];
+
+  // Column filters: f=Col1:val1|val2,Col2:val3
+  const fParts = [];
+  for (const [fKey, vals] of Object.entries(_colFilters)) {
+    if (!fKey.startsWith(tableId + '.') || !vals || vals.size === 0) continue;
+    const col = fKey.slice(tableId.length + 1);
+    fParts.push(`${encodeURIComponent(col)}:${[...vals].map(v => encodeURIComponent(v)).join('|')}`);
+  }
+  if (fParts.length) parts.push('f=' + fParts.join(','));
+
+  // Sort: s=Col:dir
+  if (_colSort.key && _colSort.key.startsWith(tableId + '.')) {
+    const col = _colSort.key.slice(tableId.length + 1);
+    parts.push(`s=${encodeURIComponent(col)}:${_colSort.dir}`);
+  }
+
+  // Search text
+  if (searchId) {
+    const q = document.getElementById(searchId)?.value?.trim();
+    if (q) parts.push('q=' + encodeURIComponent(q));
+  }
+
+  return parts.length ? '?' + parts.join('&') : '';
+}
+
+/** Restore filters/sort/search from query string (call after navigateTo sets the pane). */
+function _restoreFilterQS(qs) {
+  if (!qs) return;
+  const cfg = _FILTER_URL_TABLES[_nav.section];
+  if (!cfg) return;
+  const { tableId, searchId } = cfg;
+
+  // Clear existing filters for this table
+  for (const k of Object.keys(_colFilters)) {
+    if (k.startsWith(tableId + '.')) delete _colFilters[k];
+  }
+  if (_colSort.key && _colSort.key.startsWith(tableId + '.')) _colSort = { key: '', dir: '' };
+
+  const params = new URLSearchParams(qs);
+
+  // Restore column filters
+  const fStr = params.get('f');
+  if (fStr) {
+    for (const part of fStr.split(',')) {
+      const colon = part.indexOf(':');
+      if (colon < 0) continue;
+      const col = decodeURIComponent(part.slice(0, colon));
+      const vals = part.slice(colon + 1).split('|').map(v => decodeURIComponent(v));
+      const fKey = `${tableId}.${col}`;
+      _colFilters[fKey] = new Set(vals);
+    }
+  }
+
+  // Restore sort
+  const sStr = params.get('s');
+  if (sStr) {
+    const colon = sStr.indexOf(':');
+    if (colon > 0) {
+      const col = decodeURIComponent(sStr.slice(0, colon));
+      const dir = sStr.slice(colon + 1);
+      _colSort = { key: `${tableId}.${col}`, dir: dir === 'desc' ? 'desc' : 'asc' };
+    }
+  }
+
+  // Restore search text
+  if (searchId) {
+    const q = params.get('q');
+    if (q) {
+      const inp = document.getElementById(searchId);
+      if (inp) {
+        inp.value = decodeURIComponent(q);
+        // Show the search bar if it was hidden
+        if (searchId === 'pf-search') {
+          document.querySelector('.proj-filters')?.classList.add('pf-search-open');
+        }
+      }
+    }
+  }
+}
+
+/** Push filter state into the hash whenever filters change — called by _colFilterCallbacks. */
+function _pushFilterHash() {
+  // Recompute the full hash including filter QS
+  _updateNavHash();
+}
+
 /** Update the URL hash from _nav state. */
 function _updateNavHash() {
   const { section, repo, id } = _nav;
@@ -2202,6 +2444,9 @@ function _updateNavHash() {
       default:         hash = repo;
     }
   }
+  // Append filter query string for list views
+  const qs = _serializeFilterQS();
+  hash = hash + qs;
   if (hash === _lastHash) return;
   _lastHash = hash;
   history.pushState(null, '', hash ? '#' + hash : location.pathname);
@@ -2230,13 +2475,14 @@ function _updateNavMobileChrome() {
 
   // If we're on a global pane (not inside the projects slide rail), update title accordingly
   if (activePaneName && GLOBAL_PANE_LABELS[activePaneName]) {
-    // Settings: show sub-tab name in title
+    // Settings: show sub-tab name in title + back button (back → Projects)
     if (activePaneName === 'settings' && typeof activeSettingsTab !== 'undefined') {
       const STAB_LABELS = { general:'General', projects:'Projects', actions:'Actions',
                             listeners:'Listeners', prompts:'Prompts', rules:'Rules', files:'Files & Skills' };
-      setMobileTitle('Settings · ' + (STAB_LABELS[activeSettingsTab] || activeSettingsTab), false);
+      setMobileTitle('Settings · ' + (STAB_LABELS[activeSettingsTab] || activeSettingsTab), true);
     } else {
-      setMobileTitle(GLOBAL_PANE_LABELS[activePaneName], false);
+      // All other global panes get a back button that returns to Projects
+      setMobileTitle(GLOBAL_PANE_LABELS[activePaneName], true);
     }
     document.body.classList.remove('mobile-bottom-tabs-active');
     return;
@@ -2390,7 +2636,13 @@ function restoreFromHash() {
   const hash = rawHash.slice(1);
   if (hash === _lastHash) return;
   _lastHash = hash;
-  const parts = hash.split('/');
+
+  // Split path from filter query string: #apache/camel/prs?f=Author:gnodet
+  const qIdx = hash.indexOf('?');
+  const path = qIdx >= 0 ? hash.slice(0, qIdx) : hash;
+  const qs   = qIdx >= 0 ? hash.slice(qIdx + 1) : '';
+
+  const parts = path.split('/');
 
   // #owner/repo[/section[/N]]
   if (_isRepoPath(parts)) {
@@ -2405,16 +2657,20 @@ function restoreFromHash() {
       navigateTo('pr', repo, id, false);
     } else if (section === 'prs') {
       navigateTo('prs', repo, null, false);
+      if (qs) _restoreFilterQS(qs);
     } else if (section === 'issues' && id) {
       navigateTo('issue', repo, id, false);
     } else if (section === 'issues') {
       navigateTo('issues', repo, null, false);
+      if (qs) _restoreFilterQS(qs);
     } else if (section === 'sessions' && id) {
       navigateTo('session', repo, id, false);
     } else if (section === 'sessions') {
       navigateTo('sessions', repo, null, false);
+      if (qs) _restoreFilterQS(qs);
     } else if (section === 'jobs') {
       navigateTo('jobs', repo, null, false);
+      if (qs) _restoreFilterQS(qs);
     } else {
       // #owner/repo — project hub
       navigateTo('hub', repo, null, false);
@@ -2441,8 +2697,14 @@ function restoreFromHash() {
     _ensureProjectsPane(true);
     return;
   }
+  // Global jobs pane with filters
+  if (parts[0] === 'jobs') {
+    _deskNavGlobal('jobs');
+    if (qs) { _nav.section = 'jobs'; _restoreFilterQS(qs); }
+    return;
+  }
   // Other known global panes
-  const knownPanes = ['jobs','gateway','crons','triage','costs','worktrees','settings','projects'];
+  const knownPanes = ['gateway','crons','triage','costs','worktrees','settings','projects'];
   if (knownPanes.includes(parts[0])) {
     _deskNavGlobal(parts[0]);
     return;
@@ -3131,7 +3393,7 @@ function getFilteredPRs() {
 
 let prViewMode = 'table';
 let _prsShown = 50;  // client-side paging for PR list
-_colFilterCallbacks['pr-table'] = () => { _prsShown = 50; renderProjectPRs(); };
+_colFilterCallbacks['pr-table'] = () => { _prsShown = 50; renderProjectPRs(); _pushFilterHash(); };
 
 function togglePFSearch() {
   const bar = document.querySelector('.proj-filters');
@@ -4273,7 +4535,7 @@ function switchSettingsTab(tab, el) {
   if (isMobile()) {
     const LABELS = { general:'General', projects:'Projects', actions:'Actions',
                      listeners:'Listeners', prompts:'Prompts', rules:'Rules', files:'Files & Skills' };
-    setMobileTitle('Settings · ' + (LABELS[tab] || tab), false);
+    setMobileTitle('Settings · ' + (LABELS[tab] || tab), true);
   }
 }
 
@@ -5786,9 +6048,282 @@ async function feNewFolder() {
   });
 }
 
+// --- Unblock modal ---
+
+function openUnblockModal(jobId, blockerMsg) {
+  const overlay = document.getElementById('unblock-modal');
+  if (!overlay) return;
+  document.getElementById('unblock-job-id').value = jobId;
+  document.getElementById('unblock-blocker-msg').textContent = blockerMsg || '(no message)';
+  document.getElementById('unblock-response').value = '';
+  overlay.classList.add('open');
+  setTimeout(() => document.getElementById('unblock-response').focus(), 50);
+}
+
+function closeUnblockModal() {
+  document.getElementById('unblock-modal')?.classList.remove('open');
+}
+
+async function submitUnblock() {
+  const jobId = parseInt(document.getElementById('unblock-job-id').value, 10);
+  const response = document.getElementById('unblock-response').value.trim();
+  if (!response) { showToast('Response is required', 'orange'); return; }
+  const btn = document.querySelector('#unblock-modal .btn-submit');
+  if (btn) { btn.disabled = true; btn.textContent = 'Unblocking…'; }
+  try {
+    const r = await api('/jobs/unblock', { method: 'POST', body: JSON.stringify({ job_id: jobId, response }) });
+    if (r.ok) {
+      showToast(`Job #${jobId} unblocked — session ${r.session_id}`, 'green');
+      closeUnblockModal();
+      loadJobs();
+    } else {
+      showToast(r.error || 'Failed to unblock', 'red');
+    }
+  } catch(e) {
+    showToast('Error: ' + e.message, 'red');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send response'; }
+  }
+}
+
+// --- Command Palette (Ctrl+K) ---
+
+let _cmdPaletteActive = false;
+let _cmdPaletteIdx = 0;
+let _cmdPaletteItems = [];  // flat list of { el, action }
+
+function openCmdPalette() {
+  const overlay = document.getElementById('cmd-palette-overlay');
+  if (!overlay) return;
+  overlay.classList.add('open');
+  _cmdPaletteActive = true;
+  const inp = document.getElementById('cmd-palette-input');
+  inp.value = '';
+  _cmdPaletteSearch('');
+  setTimeout(() => inp.focus(), 30);
+}
+
+function closeCmdPalette() {
+  const overlay = document.getElementById('cmd-palette-overlay');
+  overlay?.classList.remove('open');
+  _cmdPaletteActive = false;
+}
+
+/** Fuzzy highlight: wrap matching chars in <mark> */
+function _cmdHighlight(text, q) {
+  if (!q) return escHtml(text);
+  const lc = text.toLowerCase();
+  const lq = q.toLowerCase();
+  let out = '', qi = 0, inMark = false;
+  for (let i = 0; i < text.length; i++) {
+    const inMatch = qi < lq.length && lc[i] === lq[qi];
+    if (inMatch && !inMark) { out += '<mark>'; inMark = true; }
+    if (!inMatch && inMark) { out += '</mark>'; inMark = false; }
+    out += escHtml(text[i]);
+    if (inMatch) qi++;
+  }
+  if (inMark) out += '</mark>';
+  return out;
+}
+
+/** Fuzzy score: consecutive matches score highest, then coverage. */
+function _cmdScore(text, q) {
+  if (!q) return 1;
+  const lc = text.toLowerCase(), lq = q.toLowerCase();
+  let score = 0, qi = 0, lastMatch = -2, consecutive = 0;
+  for (let i = 0; i < lc.length; i++) {
+    if (qi < lq.length && lc[i] === lq[qi]) {
+      consecutive = i === lastMatch + 1 ? consecutive + 2 : 1;
+      score += consecutive;
+      lastMatch = i;
+      qi++;
+    }
+  }
+  return qi === lq.length ? score : 0;  // 0 = no match
+}
+
+function _cmdPaletteSearch(q) {
+  q = (q || '').trim();
+  const lq = q.toLowerCase();
+  const results = document.getElementById('cmd-palette-results');
+  if (!results) return;
+
+  const sections = [];
+
+  // ── PRs ──────────────────────────────────────────────
+  const prsData = [];
+  try {
+    const allPRs = getActivePRs();
+    for (const pr of allPRs) {
+      const haystack = `${pr.title} #${pr.number} ${pr.author} ${pr.repo}`;
+      const score = _cmdScore(haystack, lq);
+      if (!q || score > 0) {
+        prsData.push({ pr, score });
+      }
+    }
+  } catch(e) {}
+  prsData.sort((a, b) => b.score - a.score);
+  if (prsData.length) {
+    const items = prsData.slice(0, 8).map(({ pr }) => {
+      const icon = pr.ci === 'failure' ? '🔴' : pr.ci === 'success' ? '🟢' : '📋';
+      const repo = (pr.repo || '').split('/').pop();
+      return {
+        html: `<div class="cmd-item" data-idx>
+          <span class="cmd-item-icon">${icon}</span>
+          <div class="cmd-item-main">
+            <div class="cmd-item-title">${_cmdHighlight(pr.title, q)}</div>
+            <div class="cmd-item-meta">${escHtml(repo)} · #${pr.number} · ${escHtml(pr.author)}</div>
+          </div>
+          <span class="cmd-item-badge">${pr.state || 'open'}</span>
+        </div>`,
+        action: () => { closeCmdPalette(); navigateTo('pr', pr.repo, pr.number); }
+      };
+    });
+    sections.push({ label: 'Pull Requests', items });
+  }
+
+  // ── Jobs ─────────────────────────────────────────────
+  const jobsData = [];
+  try {
+    for (const j of (_jobsAll || [])) {
+      const haystack = `${j.type} ${j.repo} ${j.pr || ''} ${j.signal || ''} ${j.status}`;
+      const score = _cmdScore(haystack, lq);
+      if (!q || score > 0) jobsData.push({ j, score });
+    }
+  } catch(e) {}
+  jobsData.sort((a, b) => b.score - a.score);
+  if (jobsData.length) {
+    const items = jobsData.slice(0, 5).map(({ j }) => {
+      const icon = j.status === 'running' ? '⚙' : j.status === 'done' ? '✓' : j.status === 'failed' ? '✗' : '·';
+      const meta = [j.repo, j.pr ? `#${j.pr}` : null, j.signal].filter(Boolean).join(' · ');
+      return {
+        html: `<div class="cmd-item" data-idx>
+          <span class="cmd-item-icon">${icon}</span>
+          <div class="cmd-item-main">
+            <div class="cmd-item-title">${_cmdHighlight(j.type, q)}</div>
+            <div class="cmd-item-meta">${escHtml(meta)}</div>
+          </div>
+          <span class="cmd-item-badge">${escHtml(j.status)}</span>
+        </div>`,
+        action: () => { closeCmdPalette(); _deskNavGlobal('jobs'); }
+      };
+    });
+    sections.push({ label: 'Jobs', items });
+  }
+
+  // ── Sessions ──────────────────────────────────────────
+  const sessionsData = [];
+  try {
+    for (const s of (sessions || [])) {
+      const title = s.title || s.id;
+      const haystack = `${title} ${s.repo || ''} ${s.status || ''}`;
+      const score = _cmdScore(haystack, lq);
+      if (!q || score > 0) sessionsData.push({ s, score });
+    }
+  } catch(e) {}
+  sessionsData.sort((a, b) => b.score - a.score);
+  if (sessionsData.length) {
+    const items = sessionsData.slice(0, 5).map(({ s }) => {
+      const icon = s.status === 'running' ? '💬' : s.status === 'done' ? '✓' : '·';
+      const title = s.title || s.id;
+      return {
+        html: `<div class="cmd-item" data-idx>
+          <span class="cmd-item-icon">${icon}</span>
+          <div class="cmd-item-main">
+            <div class="cmd-item-title">${_cmdHighlight(title, q)}</div>
+            <div class="cmd-item-meta">${escHtml(s.repo || '')}</div>
+          </div>
+          <span class="cmd-item-badge">${escHtml(s.status || '')}</span>
+        </div>`,
+        action: () => { closeCmdPalette(); selectSession(s.id); }
+      };
+    });
+    sections.push({ label: 'Sessions', items });
+  }
+
+  // ── Quick nav ─────────────────────────────────────────
+  const navItems = [
+    { label: 'Jobs queue', icon: '⚙', action: () => _deskNavGlobal('jobs') },
+    { label: 'Gateway listeners', icon: '🔗', action: () => _deskNavGlobal('gateway') },
+    { label: 'Cron jobs', icon: '⏱', action: () => _deskNavGlobal('crons') },
+    { label: 'Costs', icon: '💰', action: () => _deskNavGlobal('costs') },
+    { label: 'Worktrees', icon: '🌿', action: () => _deskNavGlobal('worktrees') },
+    { label: 'Settings', icon: '⚙', action: () => _deskNavGlobal('settings') },
+  ].filter(n => !q || _cmdScore(n.label, lq) > 0);
+
+  if (navItems.length && !prsData.length && !jobsData.length && !sessionsData.length) {
+    const items = navItems.map(n => ({
+      html: `<div class="cmd-item" data-idx>
+        <span class="cmd-item-icon">${n.icon}</span>
+        <div class="cmd-item-main"><div class="cmd-item-title">${_cmdHighlight(n.label, q)}</div></div>
+      </div>`,
+      action: () => { closeCmdPalette(); n.action(); }
+    }));
+    sections.push({ label: 'Navigate to', items });
+  }
+
+  // Render
+  if (!sections.length) {
+    results.innerHTML = '';  // triggers :empty::after
+    _cmdPaletteItems = [];
+    _cmdPaletteIdx = 0;
+    return;
+  }
+
+  _cmdPaletteItems = [];
+  let html = '';
+  for (const { label, items } of sections) {
+    html += `<div class="cmd-group-label">${escHtml(label)}</div>`;
+    for (const item of items) {
+      const idx = _cmdPaletteItems.length;
+      _cmdPaletteItems.push(item.action);
+      html += item.html.replace('data-idx', `data-idx="${idx}" onclick="_cmdPaletteActivate(${idx})"`);
+    }
+  }
+  results.innerHTML = html;
+  _cmdPaletteIdx = 0;
+  _cmdPaletteHighlight();
+}
+
+function _cmdPaletteHighlight() {
+  const items = document.querySelectorAll('#cmd-palette-results .cmd-item');
+  items.forEach((el, i) => el.classList.toggle('active', i === _cmdPaletteIdx));
+  if (items[_cmdPaletteIdx]) items[_cmdPaletteIdx].scrollIntoView({ block: 'nearest' });
+}
+
+function _cmdPaletteKey(e) {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    _cmdPaletteIdx = Math.min(_cmdPaletteIdx + 1, _cmdPaletteItems.length - 1);
+    _cmdPaletteHighlight();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    _cmdPaletteIdx = Math.max(_cmdPaletteIdx - 1, 0);
+    _cmdPaletteHighlight();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    _cmdPaletteActivate(_cmdPaletteIdx);
+  } else if (e.key === 'Escape') {
+    closeCmdPalette();
+  }
+}
+
+function _cmdPaletteActivate(idx) {
+  const fn = _cmdPaletteItems[idx];
+  if (fn) fn();
+}
+
 // --- Global keyboard shortcuts ---
 document.addEventListener('keydown', (e) => {
+  // Ctrl+K / Cmd+K — command palette
+  if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+    e.preventDefault();
+    if (_cmdPaletteActive) closeCmdPalette();
+    else openCmdPalette();
+    return;
+  }
   if (e.key === 'Escape') {
+    if (_cmdPaletteActive) { closeCmdPalette(); return; }
     document.querySelectorAll('.modal-overlay.open').forEach(m => m.classList.remove('open'));
     document.querySelectorAll('.popup-overlay').forEach(m => m.remove());
   }
@@ -6298,10 +6833,10 @@ function renderIssueDetailContent(issue) {
     ${commentsHtml}
     <div class="issue-detail-actions">
       <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
         title="Queue a fix-issue job">🔧 Implement</button>
       <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-3,-1).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
         title="Queue an agent to analyse and comment">💬 Discuss</button>
     </div>
   `;
