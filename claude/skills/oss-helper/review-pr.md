@@ -1,4 +1,4 @@
-> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already injected the PR context). Start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`. Submit the review directly — do not ask for confirmation.
+> **If running in automated mode** (Argos gateway): skip steps 1-2 (the gateway has already injected the PR context). Start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`. Submit the review directly — do not ask for confirmation.
 
 ### 1. Parse Input
 

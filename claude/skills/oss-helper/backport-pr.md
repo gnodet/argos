@@ -119,7 +119,7 @@ If cherry-pick **fails with conflicts**:
 
 For **Maven projects**, verify the cherry-picked commits build cleanly on the target branch before pushing.
 
-**If running in automated mode** (ForgeBot gateway): run `mvn compile -B -DskipTests` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+**If running in automated mode** (Argos gateway): run `mvn compile -B -DskipTests` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
 
 **If running interactively**: ask the user which build to run (use `AskUserQuestion`):
 - **(a) Skip tests** (default for backports — backport correctness is assumed to be validated upstream): `mvn clean install -DskipTests`

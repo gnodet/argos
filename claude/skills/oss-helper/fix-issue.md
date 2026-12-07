@@ -119,7 +119,7 @@ Read branch naming and commit format from the project's `project-guidelines.md`.
 
 4. **Pre-commit Build Check (MANDATORY before commit)**:
 
-   **If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+   **If running in automated mode** (Argos gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
 
    **If running interactively**: ask the user which build mode to use (use `AskUserQuestion`):
    - **(a) Skip tests** (faster, recommended when step 3 already ran tests)

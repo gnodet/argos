@@ -1,4 +1,4 @@
-> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch. Use the injected PR context for PR metadata and unresolved threads. Fix ALL findings in a SINGLE commit — do not push incrementally. Use `mvn compile -B -pl <affected-modules> -am` instead of a full-reactor build. Do NOT post "Fixed in SHA." reply comments — resolve threads silently via GraphQL.
+> **If running in automated mode** (Argos gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch. Use the injected PR context for PR metadata and unresolved threads. Fix ALL findings in a SINGLE commit — do not push incrementally. Use `mvn compile -B -pl <affected-modules> -am` instead of a full-reactor build. Do NOT post "Fixed in SHA." reply comments — resolve threads silently via GraphQL.
 
 ### 1. Identify the Pull Request
 
@@ -89,7 +89,7 @@ Run the build and test commands from the project's `project-standards.md`:
 
 **For Maven projects only:**
 
-**If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+**If running in automated mode** (Argos gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
 
 **If running interactively**: ask the user which build to run (use `AskUserQuestion`):
 - **(a) Skip tests** (faster, step 8 already ran tests): `mvn clean install -DskipTests`

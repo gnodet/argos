@@ -29,7 +29,7 @@ Check for:
 - Reviews with state `CHANGES_REQUESTED` that haven't been followed by an `APPROVED` from the same reviewer.
 - Unresolved review threads.
 
-**IMPORTANT:** `reviewDecision` only reflects `APPROVE`/`CHANGES_REQUESTED` reviews. `COMMENT`-type reviews (from review bots like ForgeBot) do NOT change `reviewDecision`. Always check actual reviews from the API above — a `COMMENT` review with unaddressed findings is a blocker even if `reviewDecision` shows `APPROVED` or is empty.
+**IMPORTANT:** `reviewDecision` only reflects `APPROVE`/`CHANGES_REQUESTED` reviews. `COMMENT`-type reviews (from review bots like Argos) do NOT change `reviewDecision`. Always check actual reviews from the API above — a `COMMENT` review with unaddressed findings is a blocker even if `reviewDecision` shows `APPROVED` or is empty.
 
 If there are unresolved conversations or outstanding change requests, abort: "Unresolved discussions found: ..."
 

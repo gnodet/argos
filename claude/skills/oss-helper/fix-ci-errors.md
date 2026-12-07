@@ -1,4 +1,4 @@
-> **If running in automated mode** (ForgeBot gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch or PR — fix the code in place on the current branch. Use the injected PR context for CI status and failed checks. Skip the Final Sanity Build interactive prompt — use `mvn compile -B -pl <affected-modules> -am` instead.
+> **If running in automated mode** (Argos gateway): skip steps 1-2 (the gateway has already set up the worktree and injected the PR context), skip confirmation prompts, do NOT create a new branch or PR — fix the code in place on the current branch. Use the injected PR context for CI status and failed checks. Skip the Final Sanity Build interactive prompt — use `mvn compile -B -pl <affected-modules> -am` instead.
 
 ### 1. Parse Input
 
@@ -132,7 +132,7 @@ Read branch naming and commit format from the project's `project-guidelines.md`.
 
 4. **Pre-commit Build Check (MANDATORY before commit)** (Maven projects only):
 
-   **If running in automated mode** (ForgeBot gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
+   **If running in automated mode** (Argos gateway): run `mvn compile -B -pl <affected-modules> -am` to verify compilation. Full test verification is left to CI. Do NOT run a full-reactor build — the server has limited resources.
 
    **If running interactively**: ask the user which build to run (use `AskUserQuestion`):
    - **(a) Skip tests** (faster, recommended when step 3 already ran tests): `mvn clean install -DskipTests`
