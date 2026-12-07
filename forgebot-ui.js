@@ -2230,7 +2230,14 @@ function _updateNavMobileChrome() {
 
   // If we're on a global pane (not inside the projects slide rail), update title accordingly
   if (activePaneName && GLOBAL_PANE_LABELS[activePaneName]) {
-    setMobileTitle(GLOBAL_PANE_LABELS[activePaneName], false);
+    // Settings: show sub-tab name in title
+    if (activePaneName === 'settings' && typeof activeSettingsTab !== 'undefined') {
+      const STAB_LABELS = { general:'General', projects:'Projects', actions:'Actions',
+                            listeners:'Listeners', prompts:'Prompts', rules:'Rules', files:'Files & Skills' };
+      setMobileTitle('Settings · ' + (STAB_LABELS[activeSettingsTab] || activeSettingsTab), false);
+    } else {
+      setMobileTitle(GLOBAL_PANE_LABELS[activePaneName], false);
+    }
     document.body.classList.remove('mobile-bottom-tabs-active');
     return;
   }
@@ -2419,6 +2426,12 @@ function restoreFromHash() {
   if (parts[0] === 'chat') {
     _deskNavGlobal('chat');
     if (parts[1]) selectSession(parts[1]);
+    return;
+  }
+  // #settings[/TAB]
+  if (parts[0] === 'settings') {
+    _deskNavGlobal('settings');
+    if (parts[1]) switchSettingsTab(parts[1]);
     return;
   }
   // #issues top-level hash: redirect to issues for the active project (unified into projects pane)
@@ -4235,6 +4248,12 @@ function switchSettingsTab(tab, el) {
   activeSettingsTab = tab;
   document.querySelectorAll('#settings-tabs .proj-tab').forEach(t => t.classList.remove('active'));
   if (el) el.classList.add('active');
+  else {
+    // Called programmatically (e.g. from restoreFromHash) — sync the tab bar highlight
+    document.querySelectorAll('#settings-tabs .proj-tab').forEach(t => {
+      if (t.getAttribute('onclick')?.includes(`'${tab}'`)) t.classList.add('active');
+    });
+  }
   document.querySelectorAll('.settings-sub').forEach(s => {
     s.style.display = 'none';
     s.classList.remove('active');
@@ -4245,6 +4264,17 @@ function switchSettingsTab(tab, el) {
     pane.classList.add('active');
   }
   loadSettingsTab(tab);
+  // Update hash and mobile topbar
+  const hash = `settings/${tab}`;
+  if (hash !== _lastHash) {
+    _lastHash = hash;
+    history.pushState(null, '', '#' + hash);
+  }
+  if (isMobile()) {
+    const LABELS = { general:'General', projects:'Projects', actions:'Actions',
+                     listeners:'Listeners', prompts:'Prompts', rules:'Rules', files:'Files & Skills' };
+    setMobileTitle('Settings · ' + (LABELS[tab] || tab), false);
+  }
 }
 
 async function loadSettingsTab(tab) {
