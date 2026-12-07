@@ -2,46 +2,67 @@
   {
     "id": "review",
     "label": "Review",
-    "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow.\n\nThe PR metadata is already in the injected context below — skip steps 1-2 of the skill (parse input, retrieve PR details) and start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`.\n\nYou MUST submit the review to GitHub directly — do not ask for confirmation. Use the appropriate review event: APPROVE if no significant issues, REQUEST_CHANGES if blocking issues, COMMENT if only suggestions/questions. Never finish without posting a review.",
+    "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow.\n\nThe PR context (metadata, full diff, PR commits) has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST \u2014 it contains everything needed for initial analysis. Only call the GitHub API for data not present there.\n\nYou MUST submit the review to GitHub directly \u2014 do not ask for confirmation. Use the appropriate review event: APPROVE if no significant issues, REQUEST_CHANGES if blocking issues, COMMENT if only suggestions/questions. Never finish without posting a review.",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
     "priority": 2,
     "color": "#7c3aed",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {
+      "inject_diff": true,
+      "diff_max_bytes": 524288,
+      "inject_pr_commits": true,
+      "inject_reviews_if_changes_requested": true,
+      "inject_inline_comments_if_unresolved": true
+    }
   },
   {
     "id": "babysit",
     "label": "Babysit",
-    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nReview the PR state from the injected context below and act according to the signal:\n- CI_FAILED → Investigate CI logs, determine if flaky (compare with main) or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN → Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED → Read review comments, fix all issues in a single commit, push.\n- NEW_COMMENTS → Read comments, fix code issues if any, push.\n- APPROVED → Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING → Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED → Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
+    "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nThe PR context has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST. Only call the GitHub API for data not present there.\n\nAct according to the signal:\n- CI_FAILED \u2192 Investigate CI logs (pre-fetched in context file), determine if flaky or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN \u2192 Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED \u2192 Read review comments (pre-fetched in context file), fix all issues in a single commit, push.\n- NEW_COMMENTS \u2192 Read comments (pre-fetched in context file), fix code issues if any, push.\n- APPROVED \u2192 Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING \u2192 Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED \u2192 Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
     "priority": 5,
     "color": "#2563eb",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {
+      "inject_diff": false,
+      "inject_ci_runs": true,
+      "inject_ci_logs": true,
+      "ci_logs_max_bytes": 102400,
+      "inject_reviews": true,
+      "inject_inline_comments": true
+    }
   },
   {
     "id": "fix",
     "label": "Fix CI",
-    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Investigate the CI failure logs, identify the root cause, and fix the code.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nSteps:\n1. Check the 'Failed checks' and 'CI' fields in the injected PR context below.\n2. Fetch failed run logs.\n3. Determine if the failure is a flaky test (compare with recent green runs on main). If flaky, rerun: `gh run rerun <RUN_ID> --repo {repo} --failed` and exit.\n4. If fixable: apply the fix, run `mvn compile -B -pl <affected-modules> -am` to confirm it compiles, then commit and push.\n5. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n6. Do NOT wait for CI to finish after pushing — just push and exit.\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.",
+    "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Investigate the CI failure logs, identify the root cause, and fix the code.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nThe CI failure logs have been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST \u2014 it contains the failed run list and log excerpts. Only call the GitHub API for data not present there (e.g., full log if the excerpt is insufficient).\n\nSteps:\n1. Read CI status and failed logs from `.forgebot-context.md`.\n2. Determine if the failure is a flaky test (compare with recent green runs on main). If flaky, rerun: `gh run rerun <RUN_ID> --repo {repo} --failed` and exit.\n3. If fixable: apply the fix, run `mvn compile -B -pl <affected-modules> -am` to confirm it compiles, then commit and push.\n4. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n5. Do NOT wait for CI to finish after pushing \u2014 just push and exit.\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
     "priority": 4,
     "color": "#dc2626",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {
+      "inject_ci_runs": true,
+      "inject_ci_logs": true,
+      "ci_logs_max_bytes": 102400
+    }
   },
   {
     "id": "fix-issue",
     "label": "Fix Issue",
-    "prompt": "Fix JIRA issue {jira_key}: {summary}\n\nJIRA URL: https://issues.apache.org/jira/browse/{jira_key}\nPriority: {priority}\nComponents: {components}\nTriage reason: {reason}\n\nYou are already on branch {branch}. Do NOT create a new branch — work on this branch directly.\n\nBefore starting: search GitHub for existing PRs mentioning {jira_key} using `gh search prs {jira_key} --repo <repo>`. If a PR already exists (open or merged), skip the fix and exit.\n\nUse the oss-helper/fix-issue skill.\n\nAfter creating the PR, update the state file at {state_file}:\n- Set \"dispatched\": true\n- Set \"dispatched_at\": current ISO timestamp\n- Set \"pr_url\": the PR URL",
+    "prompt": "Fix JIRA issue {jira_key}: {summary}\n\nJIRA URL: https://issues.apache.org/jira/browse/{jira_key}\nPriority: {priority}\nComponents: {components}\nTriage reason: {reason}\n\nYou are already on branch {branch}. Do NOT create a new branch \u2014 work on this branch directly.\n\nBefore starting: search GitHub for existing PRs mentioning {jira_key} using `gh search prs {jira_key} --repo <repo>`. If a PR already exists (open or merged), skip the fix and exit.\n\nUse the oss-helper/fix-issue skill.\n\nAfter creating the PR, update the state file at {state_file}:\n- Set \"dispatched\": true\n- Set \"dispatched_at\": current ISO timestamp\n- Set \"pr_url\": the PR URL",
     "model": "claude-sonnet-4-5",
     "max_turns": 50,
     "effort": "high",
     "priority": 4,
     "color": "#dc2626",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {}
   },
   {
     "id": "triage",
@@ -52,18 +73,23 @@
     "effort": "medium",
     "priority": 3,
     "color": "#0891b2",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {}
   },
   {
     "id": "merge",
     "label": "Merge",
-    "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.\n\nYou are authorized to approve and merge this PR without asking for confirmation. If the PR has no approvals, run `gh pr review {pr} --repo {repo} --approve` first. Skip the interactive confirmation steps in the skill — proceed directly.\n\nIMPORTANT: `reviewDecision` only reflects APPROVE/CHANGES_REQUESTED reviews. COMMENT-type reviews do NOT change reviewDecision. Also check actual reviews: `gh api repos/{repo}/pulls/{pr}/reviews`. Abort if unresolved findings remain.\n\nStill check that CI is green and there are no unresolved review threads — abort if those checks fail.",
+    "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.\n\nThe PR context (reviews, CI status) has been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nYou are authorized to approve and merge this PR without asking for confirmation. If the PR has no approvals, run `gh pr review {pr} --repo {repo} --approve` first. Skip the interactive confirmation steps in the skill \u2014 proceed directly.\n\nIMPORTANT: `reviewDecision` only reflects APPROVE/CHANGES_REQUESTED reviews. COMMENT-type reviews do NOT change reviewDecision. Abort if unresolved findings remain.\n\nStill check that CI is green and there are no unresolved review threads \u2014 abort if those checks fail.",
     "model": "claude-haiku-4-5",
     "max_turns": 15,
     "effort": "low",
     "priority": 5,
     "color": "#15803d",
-    "allow_merge": true
+    "allow_merge": true,
+    "context": {
+      "inject_reviews": true,
+      "inject_inline_comments_if_unresolved": true
+    }
   },
   {
     "id": "backport",
@@ -74,7 +100,8 @@
     "effort": "high",
     "priority": 6,
     "color": "#d97706",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {}
   },
   {
     "id": "manual",
@@ -85,7 +112,8 @@
     "effort": "",
     "priority": 1,
     "color": "#059669",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {}
   },
   {
     "id": "cron",
@@ -96,28 +124,39 @@
     "effort": "medium",
     "priority": 7,
     "color": "#334155",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {}
   },
   {
     "id": "changes_requested",
     "label": "Address Changes",
-    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Read the review comments, understand what the reviewer wants, and address each comment with code changes.\n\nThe PR metadata and unresolved threads are in the injected context below. Fetch full review details:\n- Review bodies: `gh api repos/{repo}/pulls/{pr}/reviews`\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n\nFix ALL findings in a SINGLE commit — do not push incrementally. Run `mvn compile -B -pl <affected-modules> -am` before pushing.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL — do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
+    "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Read the review comments, understand what the reviewer wants, and address each comment with code changes.\n\nThe full review bodies and inline comments have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST \u2014 it contains everything needed to understand what changes are requested.\n\nFix ALL findings in a SINGLE commit \u2014 do not push incrementally. Run `mvn compile -B -pl <affected-modules> -am` before pushing.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL \u2014 do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
     "priority": 5,
     "color": "#2563eb",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {
+      "inject_diff": true,
+      "diff_max_bytes": 204800,
+      "inject_reviews": true,
+      "inject_inline_comments": true
+    }
   },
   {
     "id": "new_comments",
     "label": "Handle Comments",
-    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Read the new comments in the injected PR context below.\n\nFetch full comment details:\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n- Issue comments: `gh api repos/{repo}/issues/{pr}/comments`\n\nIf comments require code changes: fix ALL in a single commit, run `mvn compile -B -pl <affected-modules> -am`, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently — no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
+    "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). The full comment bodies have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nIf comments require code changes: fix ALL in a single commit, run `mvn compile -B -pl <affected-modules> -am`, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently \u2014 no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
     "model": "claude-sonnet-4-5",
     "max_turns": 25,
     "effort": "high",
     "priority": 5,
     "color": "#2563eb",
-    "allow_merge": false
+    "allow_merge": false,
+    "context": {
+      "inject_issue_comments": true,
+      "inject_inline_comments": true
+    }
   }
 ]
