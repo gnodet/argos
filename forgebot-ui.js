@@ -5564,13 +5564,14 @@ function renderIssueTable(issues) {
       onclick="issueAction('${_issuesRepo}',${issue.number},'discuss','${escHtml(issue.title.replace(/'/g, "\\'"))}',this)"
       title="Discuss" style="padding:1px 7px;font-size:.68rem">💬</button>`;
 
+    const _issueHash = `#${_issuesRepo}/issues/${issue.number}`;
     return `<tr>
       <td style="font-family:var(--mono);font-size:.72rem;color:var(--fg3);white-space:nowrap">
-        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
+        <a href="${_issueHash}" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" style="color:var(--fg3);text-decoration:none">#${issue.number}</a>
       </td>
       <td><span class="issue-state-badge ${stateClass}">${stateLabel}</span></td>
       <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-        <a href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" class="issue-title" style="font-size:.82rem" title="View details">${escHtml(issue.title)}</a>
+        <a href="${_issueHash}" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" class="issue-title" style="font-size:.82rem" title="View details">${escHtml(issue.title)}</a>
       </td>
       <td><div class="issue-labels">${labelsHtml}</div></td>
       <td style="font-size:.72rem;color:var(--fg3);white-space:nowrap">${escHtml(issue.author || '')}</td>
@@ -5631,13 +5632,13 @@ function renderIssueCard(issue) {
 
   return `<div class="issue-card" id="issue-card-${issue.number}">
   <div class="issue-header">
-    <a class="issue-num" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false">#${issue.number}</a>
+    <a class="issue-num" href="#${_issuesRepo}/issues/${issue.number}" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false">#${issue.number}</a>
     <span class="issue-state-badge ${stateClass}" title="${stateLabel}">${stateLabel}</span>
     <span class="card-author">${escHtml(issue.author || '?')}</span>
     <span class="card-age">${escHtml(age)}</span>
     ${labelsHtml ? `<span class="issue-labels">${labelsHtml}</span>` : ''}
   </div>
-  <a class="issue-title" href="javascript:void(0)" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" title="View details">${escHtml(issue.title)}</a>
+  <a class="issue-title" href="#${_issuesRepo}/issues/${issue.number}" data-issue-tt data-repo="${escHtml(_issuesRepo)}" data-number="${issue.number}" onclick="openIssueDetail('${escHtml(_issuesRepo)}',${issue.number});return false" title="View details">${escHtml(issue.title)}</a>
   ${bodyPreview ? `<div class="issue-body" title="${escHtml(bodyPreview.slice(0,200))}">${escHtml(bodyPreview.slice(0,300))}</div>` : ''}
   <div class="issue-meta">
     ${issue.comments ? `<span title="Comments">💬 ${issue.comments}</span>` : ''}
