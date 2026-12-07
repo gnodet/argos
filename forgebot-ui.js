@@ -2523,13 +2523,18 @@ async function loadProjects() {
   try {
     projectsData = await api('/projects');
     renderProjectTabs();
-    renderProjectPRs();
+    // Only overwrite proj-content with PRs when the active section is 'prs'.
+    // Other sections (issue, issues, pr, hub, sessions, jobs) render their own content
+    // into proj-content; a late-resolving loadProjects() must not stomp on them.
     if (isMobile()) {
+      renderProjectPRs();  // mobile: target is mobile-proj-content, always safe
       if (_nav.section === 'prs' && !_nav.repo) {
         renderMobileProjectList();
         _slideTo(0, false);
       }
       _syncMobileState();
+    } else if (_nav.section === 'prs' || !_nav.section) {
+      renderProjectPRs();
     }
   } catch(e) { showToast('Failed to load projects', 'red'); }
 }
