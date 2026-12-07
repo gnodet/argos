@@ -1616,10 +1616,9 @@ function _toggleDeskStar(repo, e) {
 }
 
 // Global pane definitions for the ⋯ menu
+// Chat and Jobs are per-project; they don't appear at the top level
 const _GLOBAL_PANES = [
   { pane: 'projects', icon: '📋', label: 'Projects' },
-  { pane: 'chat',     icon: '💬', label: 'Chat' },
-  { pane: 'jobs',     icon: '⚙',  label: 'Jobs' },
   { pane: 'gateway',  icon: '🔗', label: 'Gateway' },
   { pane: 'crons',    icon: '⏱', label: 'Crons' },
   { pane: 'triage',   icon: '📬', label: 'Triage' },
@@ -1642,10 +1641,18 @@ function _renderDeskNav() {
 
   const { section, repo, id } = _nav;
   const activePaneName = document.querySelector('.pane.active')?.id?.replace('pane-', '') || 'projects';
-  const inProject = !!repo; // any section with a repo
-  const inDetail = section === 'pr' || section === 'issue' || section === 'session';
-  const inList   = section === 'prs' || section === 'issues' || section === 'sessions' || section === 'jobs' || section === 'hub';
-  const inGlobal = !inProject || !['hub','prs','pr','issues','issue','sessions','session','jobs'].includes(section);
+
+  // Navigation levels:
+  //   global    — not in projects pane (chat, jobs, gateway, etc.)
+  //   projects  — projects pane, no repo selected (project list)
+  //   hub/list  — projects pane, repo selected, at hub or section list
+  //   detail    — projects pane, repo selected, item open
+  const PROJECT_SECTIONS = new Set(['hub','prs','pr','issues','issue','sessions','session','jobs']);
+  const inProjectsPane   = activePaneName === 'projects';
+  const inDetail         = section === 'pr' || section === 'issue' || section === 'session';
+  const inHubOrList      = inProjectsPane && !!repo && !inDetail;
+  const inProjectsList   = inProjectsPane && !repo;
+  const inGlobal         = !inProjectsPane;
 
   // Collect all repos from projectsData
   const allRepos = [];
@@ -1655,34 +1662,30 @@ function _renderDeskNav() {
       allRepos.push({ repo: r, short: r.split('/').pop(), count: prs.length });
     }
   }
-
-  // Split into starred (shown directly) and unstarred (overflow)
-  const starred = allRepos.filter(r => _deskStarred.has(r.repo));
+  const starred   = allRepos.filter(r => _deskStarred.has(r.repo));
   const unstarred = allRepos.filter(r => !_deskStarred.has(r.repo));
 
   // ── Build HTML pieces ──
 
-  // Back button
+  // 1. Back button
   let backHtml = '';
   if (inDetail) {
-    // Detail → back to list
-    const listSection = section === 'pr' ? 'prs' : section === 'issue' ? 'issues' : 'sessions';
+    const listSection  = section === 'pr' ? 'prs' : section === 'issue' ? 'issues' : 'sessions';
+    const listLabel    = section === 'pr' ? 'PRs' : section === 'issue' ? 'Issues' : 'Chat';
     backHtml = `<div class="desk-nav-back" onclick="navigateTo('${listSection}','${escHtml(repo)}')" title="Back">
-      <span class="dnb-arrow">‹</span> <span>${section === 'pr' ? 'PRs' : section === 'issue' ? 'Issues' : 'Chat'}</span>
+      <span class="dnb-arrow">‹</span> <span>${listLabel}</span>
     </div><span class="desk-nav-sep">›</span>`;
-  } else if (inList && repo) {
-    // List → back to projects
+  } else if (inHubOrList) {
     backHtml = `<div class="desk-nav-back" onclick="deskNavToProjects()" title="Projects">
       <span class="dnb-arrow">‹</span> <span>Projects</span>
     </div><span class="desk-nav-sep">›</span>`;
   }
 
-  // Project chips (shown at list and detail level)
+  // 2. Project chips (starred + active if unstarred + overflow)
   let projHtml = '';
-  if (inProject) {
-    const shortActive = repo.split('/').pop();
+  if (repo && (inHubOrList || inDetail)) {
+    const activeIsStarred = _deskStarred.has(repo);
 
-    // Starred projects chips
     const starredChips = starred.map(r => {
       const isActive = r.repo === repo;
       const badge = r.count > 0 ? `<span class="dnp-badge">${r.count}</span>` : '';
@@ -1692,28 +1695,25 @@ function _renderDeskNav() {
       </div>`;
     }).join('');
 
-    // If active repo is not starred, show it anyway
-    const activeIsStarred = _deskStarred.has(repo);
     let activeChip = '';
     if (!activeIsStarred) {
-      const activeInfo = allRepos.find(r => r.repo === repo);
-      const badge = activeInfo && activeInfo.count > 0 ? `<span class="dnp-badge">${activeInfo.count}</span>` : '';
+      const info  = allRepos.find(r => r.repo === repo);
+      const badge = info && info.count > 0 ? `<span class="dnp-badge">${info.count}</span>` : '';
       activeChip = `<div class="desk-nav-proj active" onclick="deskNavSelectProject('${escHtml(repo)}')">
-        ${escHtml(shortActive)}${badge}
+        ${escHtml(repo.split('/').pop())}${badge}
         <span class="dnp-star" onclick="_toggleDeskStar('${escHtml(repo)}',event)" title="Star">★</span>
       </div>`;
     }
 
-    // Overflow: unstarred repos excluding the active one (already shown)
     const overflow = unstarred.filter(r => r.repo !== repo);
     let overflowHtml = '';
     if (overflow.length) {
       const items = overflow.map(r => {
-        const isActive = r.repo === repo;
         const badge = r.count > 0 ? `<span class="dnp-badge" style="background:var(--bg3);color:var(--fg2)">${r.count}</span>` : '';
-        return `<div class="desk-nav-overflow-dd-item${isActive?' active':''}" onclick="deskNavSelectProject('${escHtml(r.repo)}');_closeDeskNavDropdowns()">
+        return `<div class="desk-nav-overflow-dd-item" onclick="deskNavSelectProject('${escHtml(r.repo)}');_closeDeskNavDropdowns()">
           <span>${escHtml(r.short)}${badge}</span>
-          <span class="dnp-star${_deskStarred.has(r.repo)?' starred':''}" onclick="_toggleDeskStar('${escHtml(r.repo)}',event)" title="${_deskStarred.has(r.repo)?'Unstar':'Star'}">★</span>
+          <span class="dnp-star${_deskStarred.has(r.repo)?' starred':''}" onclick="_toggleDeskStar('${escHtml(r.repo)}',event)"
+                title="${_deskStarred.has(r.repo)?'Unstar':'Star'}">★</span>
         </div>`;
       }).join('');
       overflowHtml = `<div class="desk-nav-overflow" onclick="_toggleDeskOverflow(event)">
@@ -1721,38 +1721,45 @@ function _renderDeskNav() {
         <div class="desk-nav-overflow-dd" id="desk-nav-overflow-dd">${items}</div>
       </div>`;
     }
-
     projHtml = `<div class="desk-nav-projects">${starredChips}${activeChip}${overflowHtml}</div>`;
   }
 
-  // Section sub-tabs (PRs / Issues / Chat / Jobs) — shown when a project is selected
+  // 3. Section sub-tabs (PRs / Issues / Chat / Jobs) — at hub/list/detail level
   let sectionsHtml = '';
-  if (inProject && !inGlobal) {
+  if (repo && (inHubOrList || inDetail)) {
     const tabs = _PROJ_SECTIONS.map(s => {
-      const isActive = s.section === section || (s.section === 'prs' && section === 'pr') || (s.section === 'issues' && section === 'issue') || (s.section === 'sessions' && section === 'session');
+      const isActive = s.section === section
+        || (s.section === 'prs'      && section === 'pr')
+        || (s.section === 'issues'   && section === 'issue')
+        || (s.section === 'sessions' && section === 'session')
+        || (s.section === 'prs'      && section === 'hub');
       return `<div class="desk-nav-section${isActive?' active':''}" onclick="navigateTo('${s.section}','${escHtml(repo)}')">${s.label}</div>`;
     }).join('');
     sectionsHtml = `<span class="desk-nav-sep" style="margin:0 .2rem">│</span><div class="desk-nav-sections">${tabs}</div>`;
   }
 
-  // Detail title
+  // 4. Detail title
   let detailHtml = '';
   if (inDetail && _nav.title) {
-    detailHtml = `<span style="font-size:.82rem;font-weight:600;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;padding-left:.35rem" title="${escHtml(_nav.title)}">${escHtml(_nav.title)}</span>`;
+    detailHtml = `<span class="desk-nav-detail-title" title="${escHtml(_nav.title)}">${escHtml(_nav.title)}</span>`;
   }
 
-  // Global tabs (shown when NOT in a project section)
-  let globalTabsHtml = '';
+  // 5. Global tabs — shown when NOT in projects pane
   if (inGlobal) {
-    globalTabsHtml = _GLOBAL_PANES.map(p => {
+    const tabs = _GLOBAL_PANES.map(p => {
       const isActive = activePaneName === p.pane;
       return `<div class="desk-nav-section${isActive?' active':''}" onclick="_deskNavGlobal('${p.pane}')">${p.label}</div>`;
     }).join('');
-    sectionsHtml = `<div class="desk-nav-sections" style="margin-left:.5rem">${globalTabsHtml}</div>`;
+    sectionsHtml = `<div class="desk-nav-sections" style="margin-left:.5rem">${tabs}</div>`;
   }
 
-  // ⋯ menu (always visible at far right)
-  const menuItems = _GLOBAL_PANES.map(p => {
+  // 6. ⋯ menu (always at far right) — includes Chat and Jobs too
+  const allMenuPanes = [
+    ..._GLOBAL_PANES,
+    { pane: 'chat', icon: '💬', label: 'Chat' },
+    { pane: 'jobs', icon: '⚙',  label: 'Jobs' },
+  ];
+  const menuItems = allMenuPanes.map(p => {
     const isActive = activePaneName === p.pane;
     return `<div class="desk-nav-menu-item${isActive?' active':''}" onclick="_deskNavGlobal('${p.pane}');_closeDeskNavDropdowns()">${p.icon} ${p.label}</div>`;
   }).join('');
@@ -1768,20 +1775,19 @@ function _renderDeskNav() {
 }
 
 function deskNavToProjects() {
-  // Navigate back to the project list (All view)
-  _nav = { section: 'prs', repo: '', id: null };
-  _ensureProjectsPane(true);
-  renderProjectTabs();
-  renderProjectPRs();
+  // Navigate back to the project list (no repo selected)
+  navigateTo('hub', '', null, false);
   _renderDeskNav();
   _updateNavHash();
 }
 
 function deskNavSelectProject(repo) {
   _closeDeskNavDropdowns();
+  if (!repo) return;
+  activeProject = repo;
   const { section } = _nav;
-  // If already in a section for a different repo, navigate to same section in new repo
-  const targetSection = ['prs','issues','sessions','jobs'].includes(section) ? section : 'prs';
+  // If already in a list section for a different repo, stay in same section
+  const targetSection = ['prs','issues','sessions','jobs'].includes(section) ? section : 'hub';
   navigateTo(targetSection, repo);
 }
 
@@ -1879,6 +1885,115 @@ function navigateBack() {
   }
 }
 
+/** Hide the proj-tabs repo bar on desktop (not needed outside the PRs list). */
+function _hideDeskProjTabs() {
+  const el = document.getElementById('proj-tabs');
+  if (el) el.style.display = 'none';
+}
+
+/** Show the proj-tabs repo bar (PRs list mode). */
+function _showDeskProjTabs() {
+  const el = document.getElementById('proj-tabs');
+  if (el) el.style.display = '';
+}
+
+/** Reuse the mobile project-list icon helper. */
+function _repoIcon(short) {
+  if (short.includes('camel'))  return '🐪';
+  if (short.includes('maven'))  return '🪶';
+  if (short.includes('jline'))  return '📟';
+  if (short.includes('scalpel'))return '⚔️';
+  if (short.includes('domtrip'))return '🗺️';
+  if (short.includes('pilot'))  return '🧭';
+  return '📁';
+}
+
+/** Render the project list (all projects, groups) into el on desktop. */
+function renderDeskProjectList(el) {
+  if (!el) return;
+  if (!projectsData || projectsData.length === 0) {
+    el.innerHTML = '<div class="chat-empty" style="margin-top:2rem">Loading projects…</div>';
+    return;
+  }
+  const groups = projectsData.map(p => {
+    const repos = p.repos.map(repo => {
+      const prs = p.prs.filter(pr => pr.repo === repo);
+      const isWatched = watchedRepos.has(repo);
+      const loading = !p.prs.length && p.loading > 0;
+      return { repo, short: repo.split('/').pop(), count: prs.length, isWatched, loading };
+    });
+    return { name: p.name, repos };
+  }).filter(g => g.repos.length > 0);
+
+  el.innerHTML = `<div class="desk-proj-list">${groups.map(g => {
+    const cards = g.repos.map(r => {
+      const badge = r.count > 0 ? `<span class="mpc-badge">${r.count}</span>` : '';
+      const watch = r.isWatched ? ' <span style="font-size:.7rem">👁</span>' : '';
+      const issueStr = (_issuesData && _issuesData[r.repo]) ? `${_issuesData[r.repo].length} issue${_issuesData[r.repo].length !== 1 ? 's' : ''}` : '';
+      const star = _deskStarred.has(r.repo) ? '<span class="dnp-star starred" style="font-size:.8rem">★</span>' : '';
+      return `<div class="desk-proj-card" onclick="deskNavSelectProject('${escHtml(r.repo)}')">
+        <div class="mpc-icon">${_repoIcon(r.short)}</div>
+        <div class="mpc-body">
+          <div class="mpc-name">${escHtml(r.short)}${watch} ${star}</div>
+          <div class="mpc-meta">${issueStr ? escHtml(issueStr) : ''}</div>
+        </div>
+        ${badge}
+        <span class="mpc-arrow">›</span>
+      </div>`;
+    }).join('');
+    return `<div class="mobile-project-list-header">${escHtml(g.name)}</div>
+      <div class="mobile-project-group desk-proj-group">${cards}</div>`;
+  }).join('')}</div>`;
+}
+
+/** Render the project hub (tiles: PRs, Issues, Chat, Jobs) into el on desktop. */
+function renderDeskProjectHub(repo, el) {
+  if (!el) return;
+  const short = repo.split('/').pop();
+  const proj = projectsData.find(p => p.repos.includes(repo));
+  const prs  = proj ? proj.prs.filter(pr => pr.repo === repo) : [];
+  const prOpen = prs.length;
+  const issueCount    = (_issuesData && _issuesData[repo] != null) ? _issuesData[repo].length : '…';
+  const sessionCount  = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo)).length;
+  const jobCount      = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo)).length;
+  const isStarred     = _deskStarred.has(repo);
+
+  if (!_issuesData || _issuesData[repo] == null) _fetchIssueCountForHub(repo);
+
+  function tile(icon, label, count, hasBadge, action) {
+    const badge = hasBadge && count > 0
+      ? `<span class="mph-tile-badge">${count}</span>`
+      : `<span class="mph-tile-count">${count}</span>`;
+    return `<div class="mph-tile" onclick="${action}">
+      <div class="mph-tile-icon">${icon}</div>
+      <span class="mph-tile-label">${label}</span>
+      ${badge}
+      <span class="mph-tile-arrow">›</span>
+    </div>`;
+  }
+
+  el.innerHTML = `<div class="desk-proj-hub">
+    <div class="desk-hub-header">
+      <div class="desk-hub-icon">${_repoIcon(short)}</div>
+      <div class="desk-hub-info">
+        <div class="desk-hub-name">${escHtml(short)}</div>
+        <div class="desk-hub-full">${escHtml(repo)}</div>
+      </div>
+      <button class="desk-hub-star${isStarred ? ' starred' : ''}"
+              onclick="_toggleDeskStar('${escHtml(repo)}',event);renderDeskProjectHub('${escHtml(repo)}',document.getElementById('proj-content'))"
+              title="${isStarred ? 'Unstar' : 'Star'}">
+        ${isStarred ? '★' : '☆'}
+      </button>
+    </div>
+    <div class="mph-group" style="max-width:420px">
+      ${tile('📋', 'Pull Requests', prOpen, true, `navigateTo('prs','${escHtml(repo)}')`)}
+      ${tile('🐛', 'Issues', issueCount, true, `navigateTo('issues','${escHtml(repo)}')`)}
+      ${tile('💬', 'Chat', sessionCount, false, `navigateTo('sessions','${escHtml(repo)}')`)}
+      ${tile('⚙', 'Jobs', jobCount, false, `navigateTo('jobs','${escHtml(repo)}')`)}
+    </div>
+  </div>`;
+}
+
 /** Dispatch navigation to the right renderer and mobile slide level. */
 async function _updateNavContent(animate = true) {
   const { section, repo, id } = _nav;
@@ -1896,10 +2011,24 @@ async function _updateNavContent(animate = true) {
 
   switch (section) {
     case 'hub':
-      renderMobileProjectHub(repo);
+      if (isMobile()) {
+        renderMobileProjectHub(repo);
+      } else {
+        // Desktop: show project list (no repo) or project hub (with repo)
+        _hideDeskProjTabs();
+        const contentEl = document.getElementById('proj-content');
+        if (contentEl) {
+          if (repo) {
+            renderDeskProjectHub(repo, contentEl);
+          } else {
+            renderDeskProjectList(contentEl);
+          }
+        }
+      }
       break;
 
     case 'prs': {
+      if (!isMobile()) _showDeskProjTabs();
       renderProjectTabs();
       const listEl = _listContentEl();
       if (listEl) listEl.innerHTML = '';
@@ -1932,7 +2061,7 @@ async function _updateNavContent(animate = true) {
     }
 
     case 'issues': {
-      renderProjectTabs();
+      if (!isMobile()) _hideDeskProjTabs(); else renderProjectTabs();
       _issuesRepo = repo;
       const listEl = _listContentEl();
       if (!isMobile()) {
@@ -1977,7 +2106,7 @@ async function _updateNavContent(animate = true) {
     }
 
     case 'sessions': {
-      renderProjectTabs();
+      if (!isMobile()) _hideDeskProjTabs(); else renderProjectTabs();
       const listEl = _listContentEl();
       if (listEl) {
         const repoSessions = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo));
@@ -2001,7 +2130,7 @@ async function _updateNavContent(animate = true) {
     }
 
     case 'jobs': {
-      renderProjectTabs();
+      if (!isMobile()) _hideDeskProjTabs(); else renderProjectTabs();
       const listEl = _listContentEl();
       if (listEl) {
         const repoJobs = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo));
@@ -2284,7 +2413,12 @@ function restoreFromHash() {
 
 function _navigateToProjectList() {
   _ensureProjectsPane(true);
-  _selectProjectMobile('__all__');
+  if (!isMobile()) {
+    // Desktop: show project list (hub without repo)
+    navigateTo('hub', '', null, false);
+  } else {
+    _selectProjectMobile('__all__');
+  }
 }
 
 function _ensureProjectsPane(skipHash) {
@@ -2793,6 +2927,13 @@ async function loadProjects() {
       _syncMobileState();
     } else if (_nav.section === 'prs' || !_nav.section) {
       renderProjectPRs();
+    } else if (_nav.section === 'hub') {
+      // Desktop boot in hub mode: re-render with fresh data
+      const contentEl = document.getElementById('proj-content');
+      if (contentEl) {
+        if (_nav.repo) renderDeskProjectHub(_nav.repo, contentEl);
+        else renderDeskProjectList(contentEl);
+      }
     }
     // Refresh desktop nav chips with updated PR counts
     if (!isMobile()) _renderDeskNav();

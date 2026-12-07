@@ -177,6 +177,47 @@ pre.hljs-block > code:not(.hljs) { display: block; border-radius: 6px; padding: 
 .desk-nav-menu-item.active { color: var(--accent); }
 .desk-nav-menu-divider { height: 0.5px; background: rgba(255,255,255,.1); margin: .2rem 0; }
 
+/* ═══════════════════════════════════════════════════════════
+   Desktop project list & hub
+   ═══════════════════════════════════════════════════════════ */
+
+.desk-nav-detail-title {
+  font-size: .82rem; font-weight: 600; color: var(--fg2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1; min-width: 0; padding-left: .35rem;
+}
+
+/* Project list wraps the mobile-project-group cards in a contained box */
+.desk-proj-list { padding: 1.5rem 2rem; max-width: 800px; }
+.desk-proj-group { max-width: 700px; }
+.desk-proj-card {
+  display: flex; align-items: center; gap: .75rem;
+  padding: .7rem 1rem; cursor: pointer;
+  border-radius: var(--radius);
+  transition: background .12s;
+}
+.desk-proj-card:hover { background: var(--bg3); }
+
+/* Project hub */
+.desk-proj-hub { padding: 1.5rem 2rem; }
+.desk-hub-header {
+  display: flex; align-items: center; gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+.desk-hub-icon { font-size: 2rem; flex-shrink: 0; }
+.desk-hub-info { flex: 1; }
+.desk-hub-name { font-size: 1.25rem; font-weight: 700; }
+.desk-hub-full { font-size: .78rem; color: var(--fg3); margin-top: .15rem; }
+.desk-hub-star {
+  background: none; border: 1px solid var(--bg3); border-radius: var(--radius);
+  color: var(--fg3); font-size: 1.1rem;
+  width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: color .12s, border-color .12s, background .12s;
+}
+.desk-hub-star:hover { color: var(--yellow); border-color: var(--yellow); }
+.desk-hub-star.starred { color: var(--yellow); border-color: var(--yellow); background: rgba(234,179,8,.08); }
+
 /* Session list (inside chat pane) */
 .chat-sidebar { width: 280px; background: var(--bg2); border-right: none; display: flex; flex-direction: column; flex-shrink: 0; }
 .chat-resizer { width: 4px; background: var(--bg3); cursor: col-resize; flex-shrink: 0; transition: background .15s; }
