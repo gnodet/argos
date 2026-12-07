@@ -2211,6 +2211,28 @@ function _updateNavMobileChrome() {
   const { section, repo, id } = _nav;
   const short = repo ? repo.split('/').pop() : '';
 
+  // Detect current active pane for non-project panes
+  const activePaneName = document.querySelector('.pane.active')?.id?.replace('pane-', '') || '';
+
+  // Global pane labels (not project-section based)
+  const GLOBAL_PANE_LABELS = {
+    chat:      'Chat',
+    jobs:      'Jobs',
+    gateway:   'Gateway',
+    crons:     'Crons',
+    triage:    'Triage',
+    costs:     'Costs',
+    worktrees: 'Worktrees',
+    settings:  'Settings',
+  };
+
+  // If we're on a global pane (not inside the projects slide rail), update title accordingly
+  if (activePaneName && GLOBAL_PANE_LABELS[activePaneName]) {
+    setMobileTitle(GLOBAL_PANE_LABELS[activePaneName], false);
+    document.body.classList.remove('mobile-bottom-tabs-active');
+    return;
+  }
+
   switch (section) {
     case 'hub':
       setMobileTitle(short || 'Projects', true);

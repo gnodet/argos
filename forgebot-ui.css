@@ -790,6 +790,35 @@ body.mobile-filterbar-active .mobile-topchrome {
   /* chat sidebar/main still need their own topbar offset (pane padding-top is 0 for chat) */
   .chat-sidebar, .chat-main { padding-top: calc(var(--topbar-h) + .75rem); }
 
+  /*
+   * Global panes (jobs, gateway, crons, triage, costs, worktrees, settings):
+   * On mobile the pane scrolls via the body. Inner flex:1 / overflow-y:auto containers
+   * must revert to visible flow so they don't create a zero-height scroll trap.
+   * Settings sub-tabs also need a scroll-method override.
+   */
+  #pane-jobs > div:not(.queue-header),
+  #pane-gateway > div:not(.queue-header),
+  #pane-crons > div:not(.queue-header),
+  #pane-triage > div:not(.queue-header),
+  #pane-costs > div,
+  #pane-worktrees > div:not(.queue-header),
+  .settings-sub {
+    overflow-y: visible !important;
+    flex: none !important;
+    height: auto !important;
+  }
+  /* Settings tabs bar: allow horizontal scroll on mobile but no overflow trap */
+  #settings-tabs {
+    display: flex !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+    padding: .4rem .75rem;
+    gap: .3rem;
+    scrollbar-width: none;
+  }
+  #settings-tabs::-webkit-scrollbar { display: none; }
+
   /* When filter bar is active, content shifts down by filterbar-h additionally */
   body.mobile-filterbar-active .proj-content {
     padding-top: calc(var(--filterbar-h) + .75rem) !important; /* filter bar is part of the container offset, add spacing */
