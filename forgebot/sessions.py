@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
+from typing import Optional
 
 from .config import SCRIPTS_DIR, _READ_ONLY_SESSION_TYPES, _build_session_env
 from .db import _repo_to_project, _sse_publish, log
@@ -99,8 +100,8 @@ def start_session(session_id: str) -> bool:
 
 
 def _run_session(session_id: str, session: dict) -> None:
-    from .queue import resolve_model_turns, _get_system_prompt
-    from .github import _refresh_single_pr
+    from .queue import resolve_model_turns, _get_system_prompt, _fetch_job_context
+    from .github import _refresh_single_pr, _get_pr_data
 
     prompt = session["prompt"]
     worktree = session["worktree"]
@@ -119,6 +120,36 @@ def _run_session(session_id: str, session: dict) -> None:
 
     if not worktree:
         worktree = str(SCRIPTS_DIR)
+
+    # Write pre-fetched context file into the worktree (before Claude starts)
+    repo = session.get("repo", "")
+    pr = session.get("pr", 0)
+    branch = session.get("branch", "")
+    job_type = session.get("type", "")
+    # Fetch signal from the parent job if available
+    signal_name = ""
+    if session.get("job_id"):
+        with db_conn() as conn:
+            job_row = conn.execute(
+                "SELECT signal FROM jobs WHERE id=?", (session["job_id"],)
+            ).fetchone()
+            if job_row:
+                signal_name = job_row["signal"] or ""
+    if repo and pr and worktree != str(SCRIPTS_DIR):
+        try:
+            pr_data = _get_pr_data(repo, pr) or {}
+            ctx_content = _fetch_job_context(
+                job_type, signal_name, repo, pr, branch, pr_data, worktree,
+            )
+            if ctx_content:
+                from pathlib import Path as _Path
+                ctx_file = _Path(worktree) / ".forgebot-context.md"
+                ctx_file.write_text(ctx_content, encoding="utf-8")
+                log.info("Session %s: wrote context file (%d bytes) → %s",
+                         session_id, len(ctx_content), ctx_file)
+        except Exception as e:
+            log.warning("Session %s: failed to write context file: %s", session_id, e)
+
     model = session["model"]
 
     project = _repo_to_project(session.get("repo", ""))

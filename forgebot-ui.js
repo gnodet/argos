@@ -3845,6 +3845,8 @@ async function openActionEditor(actionId) {
     `<option value="${e}"${(action?.effort||'')===e?' selected':''}>${e || '(default)'}</option>`
   ).join('');
 
+  const ctx = action?.context || {};
+
   body.innerHTML = `
     <div class="action-editor-row">
       <label title="Unique identifier used as the job type. Lowercase, no spaces. Cannot be changed after creation.">ID</label>
@@ -3889,6 +3891,51 @@ async function openActionEditor(actionId) {
       <input type="checkbox" id="ae-merge" ${action?.allow_merge ? 'checked' : ''} style="flex:0;width:auto">
       <span style="font-size:.72rem;color:var(--fg3)">System prompt allows this action to merge PRs</span>
     </div>
+    <details style="margin-top:.75rem;border:1px solid var(--bg3);border-radius:6px;padding:.5rem .75rem">
+      <summary style="cursor:pointer;font-size:.8rem;font-weight:600;color:var(--fg2);user-select:none">Context prefetch <span style="font-size:.7rem;font-weight:400;color:var(--fg3)">(written to .forgebot-context.md before Claude starts)</span></summary>
+      <div style="margin-top:.6rem;display:flex;flex-direction:column;gap:.35rem">
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-diff" ${ctx.inject_diff ? 'checked' : ''} style="flex:0;width:auto">
+          Inject full diff
+          <span style="color:var(--fg3)">max</span>
+          <input type="number" id="ae-ctx-diff-max" value="${ctx.diff_max_bytes || 524288}" min="10240" max="10485760" step="10240" style="width:90px;padding:.2rem .4rem;font-size:.75rem"> bytes
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-commits" ${ctx.inject_pr_commits ? 'checked' : ''} style="flex:0;width:auto">
+          Inject PR commits list
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-reviews" ${ctx.inject_reviews ? 'checked' : ''} style="flex:0;width:auto">
+          Inject review bodies (always)
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-reviews-cond" ${ctx.inject_reviews_if_changes_requested ? 'checked' : ''} style="flex:0;width:auto">
+          Inject review bodies (only if CHANGES_REQUESTED)
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-inline" ${ctx.inject_inline_comments ? 'checked' : ''} style="flex:0;width:auto">
+          Inject inline comments (always)
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-inline-cond" ${ctx.inject_inline_comments_if_unresolved ? 'checked' : ''} style="flex:0;width:auto">
+          Inject inline comments (only if unresolved threads)
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-issue-comments" ${ctx.inject_issue_comments ? 'checked' : ''} style="flex:0;width:auto">
+          Inject issue/PR comments
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-ci-runs" ${ctx.inject_ci_runs ? 'checked' : ''} style="flex:0;width:auto">
+          Inject recent CI runs list
+        </label>
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.78rem">
+          <input type="checkbox" id="ae-ctx-ci-logs" ${ctx.inject_ci_logs ? 'checked' : ''} style="flex:0;width:auto">
+          Inject CI failure logs
+          <span style="color:var(--fg3)">max</span>
+          <input type="number" id="ae-ctx-ci-logs-max" value="${ctx.ci_logs_max_bytes || 102400}" min="10240" max="2097152" step="10240" style="width:90px;padding:.2rem .4rem;font-size:.75rem"> bytes
+        </label>
+      </div>
+    </details>
     <p style="font-size:.68rem;color:var(--fg3);margin-top:.5rem">Prompt variables: <code>{repo}</code> <code>{pr}</code> <code>{branch}</code> <code>{signal}</code></p>
   `;
   modal.dataset.editId = actionId || '';
@@ -3911,6 +3958,23 @@ async function saveAction() {
     effort: document.getElementById('ae-effort').value,
     priority: parseInt(document.getElementById('ae-priority').value) || 5,
     allow_merge: document.getElementById('ae-merge').checked,
+    context: {
+      ...(document.getElementById('ae-ctx-diff').checked && {
+        inject_diff: true,
+        diff_max_bytes: parseInt(document.getElementById('ae-ctx-diff-max').value) || 524288,
+      }),
+      ...(document.getElementById('ae-ctx-commits').checked && { inject_pr_commits: true }),
+      ...(document.getElementById('ae-ctx-reviews').checked && { inject_reviews: true }),
+      ...(document.getElementById('ae-ctx-reviews-cond').checked && { inject_reviews_if_changes_requested: true }),
+      ...(document.getElementById('ae-ctx-inline').checked && { inject_inline_comments: true }),
+      ...(document.getElementById('ae-ctx-inline-cond').checked && { inject_inline_comments_if_unresolved: true }),
+      ...(document.getElementById('ae-ctx-issue-comments').checked && { inject_issue_comments: true }),
+      ...(document.getElementById('ae-ctx-ci-runs').checked && { inject_ci_runs: true }),
+      ...(document.getElementById('ae-ctx-ci-logs').checked && {
+        inject_ci_logs: true,
+        ci_logs_max_bytes: parseInt(document.getElementById('ae-ctx-ci-logs-max').value) || 102400,
+      }),
+    },
   };
 
   if (editId) {

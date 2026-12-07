@@ -81,50 +81,87 @@ _ACTIONS_FILE = SCRIPTS_DIR / "forgebot-actions.json"
 _DEFAULT_ACTIONS = [
     {
         "id": "review", "label": "Review",
-        "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow.\n\nThe PR metadata is already in the injected context below — skip steps 1-2 of the skill (parse input, retrieve PR details) and start directly at step 3 (investigate git history). You still need to fetch the diff via `gh pr diff`.\n\nYou MUST submit the review to GitHub directly — do not ask for confirmation. Use the appropriate review event: APPROVE if no significant issues, REQUEST_CHANGES if blocking issues, COMMENT if only suggestions/questions. Never finish without posting a review.",
+        "prompt": "Review the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/review-pr skill for the review workflow.\n\nThe PR context (metadata, full diff, PR commits) has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST — it contains everything needed for initial analysis. Only call the GitHub API for data not present there.\n\nYou MUST submit the review to GitHub directly — do not ask for confirmation. Use the appropriate review event: APPROVE if no significant issues, REQUEST_CHANGES if blocking issues, COMMENT if only suggestions/questions. Never finish without posting a review.",
         "model": "claude-sonnet-4-5", "max_turns": 50, "effort": "high", "priority": 2, "color": "#7c3aed", "allow_merge": False,
+        "context": {
+            "inject_diff": True,
+            "diff_max_bytes": 524288,
+            "inject_pr_commits": True,
+            "inject_reviews_if_changes_requested": True,
+            "inject_inline_comments_if_unresolved": True,
+        },
     },
     {
         "id": "babysit", "label": "Babysit",
-        "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nReview the PR state from the injected context below and act according to the signal:\n- CI_FAILED → Investigate CI logs, determine if flaky (compare with main) or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN → Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED → Read review comments, fix all issues in a single commit, push.\n- NEW_COMMENTS → Read comments, fix code issues if any, push.\n- APPROVED → Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING → Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED → Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
+        "prompt": "An event occurred on {repo}#{pr} (branch: {branch}): {signal}.\n\nThe PR context has been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST. Only call the GitHub API for data not present there.\n\nAct according to the signal:\n- CI_FAILED → Investigate CI logs (pre-fetched in context file), determine if flaky or code issue. Fix if possible, rerun if flaky. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n- CI_GREEN → Check if PR is ready: approved, no unresolved threads. If draft, undraft it.\n- CHANGES_REQUESTED → Read review comments (pre-fetched in context file), fix all issues in a single commit, push.\n- NEW_COMMENTS → Read comments (pre-fetched in context file), fix code issues if any, push.\n- APPROVED → Verify ALL prior review findings are addressed. Report merge-readiness.\n- CONFLICTING → Merge base branch into PR branch (do NOT rebase unless draft). Push.\n- PUSHED → Check CI status, nothing to do if pending.\n\nBefore any push: batch all fixes in one commit, run compile check, push to correct remote based on Head repo.\nAfter fixing review comments: resolve threads via GraphQL silently (no 'Fixed in SHA.' comments).",
         "model": "claude-sonnet-4-5", "max_turns": 25, "effort": "high", "priority": 5, "color": "#2563eb", "allow_merge": False,
+        "context": {
+            "inject_diff": False,
+            "inject_ci_runs": True,
+            "inject_ci_logs": True,
+            "ci_logs_max_bytes": 102400,
+            "inject_reviews": True,
+            "inject_inline_comments": True,
+        },
     },
     {
         "id": "fix", "label": "Fix CI",
-        "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Investigate the CI failure logs, identify the root cause, and fix the code.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nSteps:\n1. Check the 'Failed checks' and 'CI' fields in the injected PR context below.\n2. Fetch failed run logs.\n3. Determine if the failure is a flaky test (compare with recent green runs on main). If flaky, rerun: `gh run rerun <RUN_ID> --repo {repo} --failed` and exit.\n4. If fixable: apply the fix, run `mvn compile -B -pl <affected-modules> -am` to confirm it compiles, then commit and push.\n5. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n6. Do NOT wait for CI to finish after pushing — just push and exit.\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.",
+        "prompt": "The CI has failed on {repo}#{pr} (branch: {branch}). Investigate the CI failure logs, identify the root cause, and fix the code.\n\nIMPORTANT: You are already on the PR branch. Do NOT create a new branch or a new PR. Fix the code in place and push to the existing PR.\n\nThe CI failure logs have been pre-fetched and written to `.forgebot-context.md` in the worktree. READ THIS FILE FIRST — it contains the failed run list and log excerpts. Only call the GitHub API for data not present there (e.g., full log if the excerpt is insufficient).\n\nSteps:\n1. Read CI status and failed logs from `.forgebot-context.md`.\n2. Determine if the failure is a flaky test (compare with recent green runs on main). If flaky, rerun: `gh run rerun <RUN_ID> --repo {repo} --failed` and exit.\n3. If fixable: apply the fix, run `mvn compile -B -pl <affected-modules> -am` to confirm it compiles, then commit and push.\n4. Push to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n5. Do NOT wait for CI to finish after pushing — just push and exit.\n\nConstraints: NEVER disable/skip/delete failing tests. NEVER weaken assertions. Fix root causes only.",
         "model": "claude-sonnet-4-5", "max_turns": 50, "effort": "high", "priority": 4, "color": "#dc2626", "allow_merge": False,
+        "context": {
+            "inject_ci_runs": True,
+            "inject_ci_logs": True,
+            "ci_logs_max_bytes": 102400,
+        },
     },
     {
         "id": "fix-issue", "label": "Fix Issue",
         "prompt": "Fix JIRA issue {jira_key}: {summary}\n\nJIRA URL: https://issues.apache.org/jira/browse/{jira_key}\nPriority: {priority}\nComponents: {components}\nTriage reason: {reason}\n\nYou are already on branch {branch}. Do NOT create a new branch — work on this branch directly.\n\nBefore starting: search GitHub for existing PRs mentioning {jira_key} using `gh search prs {jira_key} --repo <repo>`. If a PR already exists (open or merged), skip the fix and exit.\n\nUse the oss-helper/fix-issue skill.\n\nAfter creating the PR, update the state file at {state_file}:\n- Set \"dispatched\": true\n- Set \"dispatched_at\": current ISO timestamp\n- Set \"pr_url\": the PR URL",
         "model": "claude-sonnet-4-5", "max_turns": 50, "effort": "high", "priority": 4, "color": "#dc2626", "allow_merge": False,
+        "context": {},
     },
     {
         "id": "triage", "label": "Triage",
         "prompt": "Triage the issue or pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/oss-triage-issue skill. Assess severity, classify the problem, and recommend next steps. Submit your triage directly without asking for confirmation.",
         "model": "claude-haiku-4-5", "max_turns": 20, "effort": "medium", "priority": 3, "color": "#0891b2", "allow_merge": False,
+        "context": {},
     },
     {
         "id": "merge", "label": "Merge",
-        "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.\n\nYou are authorized to approve and merge this PR without asking for confirmation. If the PR has no approvals, run `gh pr review {pr} --repo {repo} --approve` first. Skip the interactive confirmation steps in the skill — proceed directly.\n\nIMPORTANT: `reviewDecision` only reflects APPROVE/CHANGES_REQUESTED reviews. COMMENT-type reviews do NOT change reviewDecision. Also check actual reviews: `gh api repos/{repo}/pulls/{pr}/reviews`. Abort if unresolved findings remain.\n\nStill check that CI is green and there are no unresolved review threads — abort if those checks fail.",
+        "prompt": "Squash-merge the pull request {repo}#{pr} (branch: {branch}). Use the oss-helper/merge-pr skill.\n\nThe PR context (reviews, CI status) has been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nYou are authorized to approve and merge this PR without asking for confirmation. If the PR has no approvals, run `gh pr review {pr} --repo {repo} --approve` first. Skip the interactive confirmation steps in the skill — proceed directly.\n\nIMPORTANT: `reviewDecision` only reflects APPROVE/CHANGES_REQUESTED reviews. COMMENT-type reviews do NOT change reviewDecision. Abort if unresolved findings remain.\n\nStill check that CI is green and there are no unresolved review threads — abort if those checks fail.",
         "model": "claude-haiku-4-5", "max_turns": 15, "effort": "low", "priority": 5, "color": "#15803d", "allow_merge": True,
+        "context": {
+            "inject_reviews": True,
+            "inject_inline_comments_if_unresolved": True,
+        },
     },
     {
         "id": "backport", "label": "Backport",
         "prompt": "Port the changes from {repo}#{pr} (branch: {branch}) to these target branches: {backport_branches}.\nLabels on the PR: {labels}\n\nUse the oss-helper/backport-pr skill. Proceed without asking for confirmation at any step. For the sanity build, use `mvn compile -B -DskipTests` by default (backport correctness is validated upstream).",
         "model": "claude-sonnet-4-5", "max_turns": 25, "effort": "high", "priority": 6, "color": "#d97706", "allow_merge": False,
+        "context": {},
     },
-    {"id": "manual", "label": "Manual", "prompt": "", "model": "", "max_turns": 50, "effort": "", "priority": 1, "color": "#059669", "allow_merge": False},
-    {"id": "cron", "label": "Cron", "prompt": "", "model": "claude-sonnet-4-5", "max_turns": 15, "effort": "medium", "priority": 7, "color": "#334155", "allow_merge": False},
+    {"id": "manual", "label": "Manual", "prompt": "", "model": "", "max_turns": 50, "effort": "", "priority": 1, "color": "#059669", "allow_merge": False, "context": {}},
+    {"id": "cron", "label": "Cron", "prompt": "", "model": "claude-sonnet-4-5", "max_turns": 15, "effort": "medium", "priority": 7, "color": "#334155", "allow_merge": False, "context": {}},
     {
         "id": "changes_requested", "label": "Address Changes",
-        "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Read the review comments, understand what the reviewer wants, and address each comment with code changes.\n\nThe PR metadata and unresolved threads are in the injected context below. Fetch full review details:\n- Review bodies: `gh api repos/{repo}/pulls/{pr}/reviews`\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n\nFix ALL findings in a SINGLE commit — do not push incrementally. Run `mvn compile -B -pl <affected-modules> -am` before pushing.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL — do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
+        "prompt": "Changes were requested on {repo}#{pr} (branch: {branch}). Read the review comments, understand what the reviewer wants, and address each comment with code changes.\n\nThe full review bodies and inline comments have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST — it contains everything needed to understand what changes are requested.\n\nFix ALL findings in a SINGLE commit — do not push incrementally. Run `mvn compile -B -pl <affected-modules> -am` before pushing.\nPush to: `git push https://github.com/{head_repo}.git HEAD:{branch}`\n\nAfter pushing, resolve each addressed thread via GraphQL — do NOT post 'Fixed in SHA.' reply comments. Only resolve threads where you actually made the requested change.",
         "model": "claude-sonnet-4-5", "max_turns": 25, "effort": "high", "priority": 5, "color": "#2563eb", "allow_merge": False,
+        "context": {
+            "inject_diff": True,
+            "diff_max_bytes": 204800,
+            "inject_reviews": True,
+            "inject_inline_comments": True,
+        },
     },
     {
         "id": "new_comments", "label": "Handle Comments",
-        "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). Read the new comments in the injected PR context below.\n\nFetch full comment details:\n- Inline comments: `gh api repos/{repo}/pulls/{pr}/comments`\n- Issue comments: `gh api repos/{repo}/issues/{pr}/comments`\n\nIf comments require code changes: fix ALL in a single commit, run `mvn compile -B -pl <affected-modules> -am`, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently — no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
+        "prompt": "New comments were posted on {repo}#{pr} (branch: {branch}). The full comment bodies have been pre-fetched and written to `.forgebot-context.md`. READ THIS FILE FIRST.\n\nIf comments require code changes: fix ALL in a single commit, run `mvn compile -B -pl <affected-modules> -am`, then push to `git push https://github.com/{head_repo}.git HEAD:{branch}`.\nIf comments are informational: acknowledge if appropriate.\n\nAfter addressing comments, resolve each addressed thread via GraphQL (silently — no 'Fixed in SHA.' replies). Only resolve threads where you actually made the requested change.",
         "model": "claude-sonnet-4-5", "max_turns": 25, "effort": "high", "priority": 5, "color": "#2563eb", "allow_merge": False,
+        "context": {
+            "inject_issue_comments": True,
+            "inject_inline_comments": True,
+        },
     },
 ]
 
@@ -946,6 +983,239 @@ def _format_pr_context(pr_data: dict, repo: str, pr: int) -> str:
         lines.append(f"Description:\n{body[:1000]}")
     lines.append("--- End PR Context ---")
     return "\n".join(lines)
+
+
+def _run_gh_cmd(args: list[str], timeout: int = 30) -> str:
+    """Run a gh CLI command, return stdout or empty string on failure."""
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=timeout,
+        )
+        if result.returncode == 0:
+            return result.stdout
+        log.warning("gh command failed (%s): %s", " ".join(args[:4]), result.stderr.strip()[:200])
+    except Exception as e:
+        log.warning("gh command error (%s): %s", " ".join(args[:4]), e)
+    return ""
+
+
+def _truncate(text: str, max_bytes: int, label: str = "content") -> str:
+    """Truncate text to max_bytes, adding a note if truncated."""
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return text
+    truncated = encoded[:max_bytes].decode("utf-8", errors="replace")
+    return truncated + f"\n\n[{label} truncated at {max_bytes // 1024}KB — fetch the remainder via gh CLI if needed]"
+
+
+def _fetch_job_context(job_type: str, signal_name: str, repo: str, pr: int, branch: str,
+                       pr_data: dict, worktree: str) -> str:
+    """
+    Build the content for .forgebot-context.md based on the action's context config.
+    Returns the markdown string (empty string if nothing to fetch).
+    """
+    # Resolve action context config — check signal action first, then job type action
+    action = None
+    if signal_name:
+        action = _get_action(signal_name.lower())
+    if not action:
+        action = _get_action(job_type)
+    ctx = (action or {}).get("context", {})
+
+    if not ctx or not repo or not pr:
+        return ""
+
+    sections: list[str] = []
+
+    # ── Diff ──────────────────────────────────────────────────────────────
+    inject_diff = ctx.get("inject_diff", False)
+    if inject_diff:
+        diff_max = ctx.get("diff_max_bytes", 524288)
+        log.info("Fetching diff for %s#%d", repo, pr)
+        diff_text = _run_gh_cmd(["gh", "pr", "diff", str(pr), "--repo", repo], timeout=60)
+        if diff_text:
+            diff_text = _truncate(diff_text, diff_max, "diff")
+            sections.append(
+                "<details open>\n<summary>📄 Full diff ({files} files, +{add} -{del_})</summary>\n\n```diff\n{diff}\n```\n</details>".format(
+                    files=pr_data.get("changed_files", "?"),
+                    add=pr_data.get("additions", "?"),
+                    del_=pr_data.get("deletions", "?"),
+                    diff=diff_text,
+                )
+            )
+        else:
+            sections.append("<details>\n<summary>📄 Diff — fetch failed</summary>\n\nRun `gh pr diff {pr} --repo {repo}` manually.\n</details>".format(pr=pr, repo=repo))
+
+    # ── PR commits ────────────────────────────────────────────────────────
+    if ctx.get("inject_pr_commits", False):
+        log.info("Fetching commits for %s#%d", repo, pr)
+        commits_json = _run_gh_cmd(
+            ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "commits",
+             "--jq", ".commits[] | \"\\(.oid[:8]) \\(.messageHeadline)\""],
+            timeout=30,
+        )
+        if commits_json.strip():
+            sections.append(
+                "<details>\n<summary>📜 PR commits ({n})</summary>\n\n```\n{commits}\n```\n</details>".format(
+                    n=len(commits_json.strip().splitlines()),
+                    commits=commits_json.strip(),
+                )
+            )
+
+    # ── Reviews ───────────────────────────────────────────────────────────
+    inject_reviews = ctx.get("inject_reviews", False)
+    inject_reviews_cond = ctx.get("inject_reviews_if_changes_requested", False)
+    need_reviews = inject_reviews or (
+        inject_reviews_cond and
+        (signal_name in ("CHANGES_REQUESTED",) or
+         any(r.get("state") == "CHANGES_REQUESTED" for r in pr_data.get("reviews", [])))
+    )
+    if need_reviews:
+        log.info("Fetching reviews for %s#%d", repo, pr)
+        import json as _json
+        raw = _run_gh_cmd(
+            ["gh", "api", f"repos/{repo}/pulls/{pr}/reviews",
+             "--jq", ".[] | {author: .user.login, state: .state, body: .body, submitted_at: .submitted_at}"],
+            timeout=30,
+        )
+        if raw.strip():
+            # jq outputs one JSON object per line (not an array)
+            review_lines = []
+            for line in raw.strip().splitlines():
+                try:
+                    r = _json.loads(line)
+                    review_lines.append(
+                        f"### {r.get('author', '?')} — {r.get('state', '?')} ({r.get('submitted_at', '')[:10]})\n\n{r.get('body', '').strip() or '_(no body)_'}"
+                    )
+                except Exception:
+                    review_lines.append(line)
+            sections.append(
+                "<details open>\n<summary>🔍 Review bodies ({n} reviews)</summary>\n\n{content}\n</details>".format(
+                    n=len(review_lines),
+                    content="\n\n---\n\n".join(review_lines),
+                )
+            )
+
+    # ── Inline comments ───────────────────────────────────────────────────
+    inject_inline = ctx.get("inject_inline_comments", False)
+    inject_inline_cond = ctx.get("inject_inline_comments_if_unresolved", False)
+    need_inline = inject_inline or (
+        inject_inline_cond and len(pr_data.get("unresolved_threads", [])) > 0
+    )
+    if need_inline:
+        log.info("Fetching inline comments for %s#%d", repo, pr)
+        import json as _json
+        raw = _run_gh_cmd(
+            ["gh", "api", f"repos/{repo}/pulls/{pr}/comments",
+             "--jq", ".[] | {author: .user.login, path: .path, line: .line, body: .body, created_at: .created_at}"],
+            timeout=30,
+        )
+        if raw.strip():
+            comment_lines = []
+            for line in raw.strip().splitlines():
+                try:
+                    c = _json.loads(line)
+                    loc = f"{c.get('path', '')}:{c.get('line', '')}" if c.get("path") else "general"
+                    comment_lines.append(
+                        f"**{c.get('author', '?')}** at `{loc}` ({c.get('created_at', '')[:10]}):\n\n{c.get('body', '').strip()}"
+                    )
+                except Exception:
+                    comment_lines.append(line)
+            sections.append(
+                "<details open>\n<summary>💬 Inline comments ({n})</summary>\n\n{content}\n</details>".format(
+                    n=len(comment_lines),
+                    content="\n\n---\n\n".join(comment_lines),
+                )
+            )
+
+    # ── Issue/PR comments ─────────────────────────────────────────────────
+    if ctx.get("inject_issue_comments", False):
+        log.info("Fetching issue comments for %s#%d", repo, pr)
+        import json as _json
+        raw = _run_gh_cmd(
+            ["gh", "api", f"repos/{repo}/issues/{pr}/comments",
+             "--jq", ".[] | {author: .user.login, body: .body, created_at: .created_at}"],
+            timeout=30,
+        )
+        if raw.strip():
+            comment_lines = []
+            for line in raw.strip().splitlines():
+                try:
+                    c = _json.loads(line)
+                    comment_lines.append(
+                        f"**{c.get('author', '?')}** ({c.get('created_at', '')[:10]}):\n\n{c.get('body', '').strip()}"
+                    )
+                except Exception:
+                    comment_lines.append(line)
+            sections.append(
+                "<details open>\n<summary>💬 PR comments ({n})</summary>\n\n{content}\n</details>".format(
+                    n=len(comment_lines),
+                    content="\n\n---\n\n".join(comment_lines),
+                )
+            )
+
+    # ── CI runs ───────────────────────────────────────────────────────────
+    if ctx.get("inject_ci_runs", False):
+        log.info("Fetching CI runs for %s branch %s", repo, branch)
+        runs_text = _run_gh_cmd(
+            ["gh", "run", "list", "--repo", repo, "--branch", branch,
+             "--limit", "5", "--json", "databaseId,status,conclusion,name,updatedAt",
+             "--jq", ".[] | \"\\(.databaseId) \\(.status)/\\(.conclusion) \\(.name) (\\(.updatedAt[:10]))\""],
+            timeout=30,
+        )
+        if runs_text.strip():
+            sections.append(
+                "<details>\n<summary>🔄 Recent CI runs</summary>\n\n```\n{runs}\n```\n</details>".format(
+                    runs=runs_text.strip(),
+                )
+            )
+
+    # ── CI failure logs ───────────────────────────────────────────────────
+    if ctx.get("inject_ci_logs", False):
+        ci_logs_max = ctx.get("ci_logs_max_bytes", 102400)
+        log.info("Fetching CI failure logs for %s branch %s", repo, branch)
+        # Get latest failed run ID
+        run_id_raw = _run_gh_cmd(
+            ["gh", "run", "list", "--repo", repo, "--branch", branch,
+             "--status", "failure", "--limit", "1",
+             "--json", "databaseId", "--jq", ".[0].databaseId"],
+            timeout=30,
+        )
+        run_id = run_id_raw.strip()
+        if run_id and run_id != "null":
+            logs_text = _run_gh_cmd(
+                ["gh", "run", "view", run_id, "--repo", repo, "--log-failed"],
+                timeout=120,
+            )
+            if logs_text:
+                logs_text = _truncate(logs_text, ci_logs_max, "CI logs")
+                sections.append(
+                    "<details open>\n<summary>❌ CI failure logs (run {run_id})</summary>\n\n```\n{logs}\n```\n</details>".format(
+                        run_id=run_id,
+                        logs=logs_text,
+                    )
+                )
+            else:
+                sections.append(
+                    "<details>\n<summary>❌ CI failure logs — fetch failed</summary>\n\n"
+                    f"Run `gh run view {run_id} --repo {repo} --log-failed` manually.\n</details>"
+                )
+        else:
+            sections.append(
+                "<details>\n<summary>❌ CI failure logs — no failed run found</summary>\n\n"
+                f"No recent failed run found on branch `{branch}`. Check CI status manually.\n</details>"
+            )
+
+    if not sections:
+        return ""
+
+    return (
+        "# ForgeBot Pre-fetched Context\n\n"
+        "_This file was generated by ForgeBot before session start. "
+        "Use it as your primary data source — only call GitHub API for data not present here._\n\n"
+        + "\n\n".join(sections)
+    )
+
 
 
 def _build_prompt(job_type: str, repo: str, pr: int, branch: str,
