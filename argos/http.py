@@ -16,7 +16,7 @@ from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _ENV_FILE,
     ALL_SIGNALS, SIGNAL_TO_JOB_TYPE, MAX_WORKERS, DEFAULT_MODEL, DEFAULT_MAX_TURNS,
     POLL_INTERVAL, _COALESCE_WINDOW_S, _pause_lock,
-    FORGEBOT_SKILLS_DIR,
+    ARGOS_SKILLS_DIR,
 )
 from .db import _repo_to_project, _sse_lock, _sse_subscribers, _sse_publish, get_costs, log
 from .utils import db_conn
@@ -261,7 +261,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 "shutting_down": cfg._shutting_down,
                 "coalesce_window": _COALESCE_WINDOW_S,
                 "poll_interval": POLL_INTERVAL,
-                "gh_user": _os.environ.get("FORGEBOT_GH_USER", "gnodet"),
+                "gh_user": _os.environ.get("ARGOS_GH_USER", "gnodet"),
             })
 
         elif path == "/api/projects":
@@ -944,8 +944,8 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             if not name:
                 _json_resp(self, 400, {"error": "name is required"})
                 return
-            FORGEBOT_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
-            path_out = FORGEBOT_SKILLS_DIR / f"{name}.md"
+            ARGOS_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+            path_out = ARGOS_SKILLS_DIR / f"{name}.md"
             path_out.write_text(content)
             _json_resp(self, 200, {"ok": True, "path": str(path_out)})
 
@@ -955,7 +955,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 _json_resp(self, 400, {"error": "invalid JSON"})
                 return
             name = body.get("name", "").strip()
-            path_del = FORGEBOT_SKILLS_DIR / f"{name}.md"
+            path_del = ARGOS_SKILLS_DIR / f"{name}.md"
             if path_del.exists():
                 path_del.unlink()
                 _json_resp(self, 200, {"ok": True})

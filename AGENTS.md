@@ -1,6 +1,6 @@
 # AGENTS.md
 
-How ForgeBot spawns and manages Claude Code sessions.
+How Argos spawns and manages Claude Code sessions.
 
 ## Session Lifecycle
 
@@ -23,7 +23,7 @@ Each session receives:
 - **Effort**: per-action (`high` for review, `low` for merge)
 - **Working directory**: a managed git worktree checked out to the PR branch
 
-Automated sessions (non-manual) use a bot GitHub token (`GH_BOT_TOKEN`) so actions appear as the bot user. The Claude config directory is set to `claude/` within the project, giving sessions access to the skills in `claude/skills/`.
+Automated sessions (non-manual) use a bot GitHub token (`ARGOS_BOT_TOKEN_FILE`) so actions appear as the bot user. The Claude config directory is set to `claude/` within the project, giving sessions access to the skills in `claude/skills/`.
 
 ## System Prompt Rules
 
@@ -39,12 +39,12 @@ The merge action's system prompt replaces the no-merge rule with merge authoriza
 
 ## Prompt Resolution Order
 
-When building a session prompt, ForgeBot checks in order:
+When building a session prompt, Argos checks in order:
 
-1. **Signal-specific user override** — `forgebot-rules.json` entry matching the signal name
-2. **Job-type user override** — `forgebot-rules.json` entry matching the job type
-3. **Signal-specific action** — `forgebot-actions.json` action with `id` matching the signal name (lowercased)
-4. **Job-type action** — `forgebot-actions.json` action with `id` matching the job type
+1. **Signal-specific user override** — `argos-rules.json` entry matching the signal name
+2. **Job-type user override** — `argos-rules.json` entry matching the job type
+3. **Signal-specific action** — `argos-actions.json` action with `id` matching the signal name (lowercased)
+4. **Job-type action** — `argos-actions.json` action with `id` matching the job type
 5. **Default fallback** — built-in template
 
 All prompts have PR context appended: diff stats, CI status, review states, unresolved threads.
@@ -77,13 +77,28 @@ Sessions can be resumed via `--resume <claude_session_id>`. The UI's "Send" butt
 
 | What | Where |
 |------|-------|
-| Session spawn | `forgebot.py:_run_session()` |
-| Prompt building | `forgebot.py:_build_prompt()` |
-| System prompt | `forgebot.py:_get_system_prompt()` |
-| Signal detection (poll) | `forgebot.py:_derive_signals_from_pr()` |
-| Signal detection (webhook) | `forgebot.py:_signal_from_webhook()` |
-| Dispatch rules | `forgebot.py:_evaluate_dispatch_rules()` |
-| Job queue | `forgebot.py:enqueue_job()` / `_try_dispatch_next_job()` |
-| Action definitions | `forgebot.py:_DEFAULT_ACTIONS` |
-| Default prompts | `forgebot.py:_DEFAULT_PROMPTS` |
-| Worker pool | `forgebot.py:start_session()` |
+| Session spawn | `argos/sessions.py:_run_session()` |
+| Session start | `argos/sessions.py:start_session()` |
+| Prompt building | `argos/queue.py:_build_prompt()` |
+| System prompt | `argos/queue.py:_get_system_prompt()` |
+| Job queue | `argos/queue.py:enqueue_job()` / `_try_dispatch_next_job()` |
+| Signal detection (poll) | `argos/signals.py` |
+| Signal detection (webhook) | `argos/webhooks.py` |
+| Dispatch rules | `argos/signals.py` |
+| HTTP API + Web UI | `argos/http.py` |
+| Config + env vars | `argos/config.py` |
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `ARGOS_PORT` | `8747` | HTTP server port |
+| `ARGOS_BIND` | `0.0.0.0` | HTTP bind address |
+| `ARGOS_GH_PORT` | `8646` | GitHub webhook port |
+| `ARGOS_MAX_WORKERS` | `2` | Max concurrent Claude sessions |
+| `ARGOS_MODEL` | — | Override default model |
+| `ARGOS_BOT_TOKEN_FILE` | `~/.secrets/gh-bot-token` | Path to GitHub bot token |
+| `ARGOS_BOT_USER` | `gnodet-bot` | GitHub bot username |
+| `ARGOS_WORKTREE_DIR` | — | Base dir for git worktrees |
+| `ARGOS_WEBHOOK_SECRET` | — | GitHub webhook HMAC secret |
+| `ARGOS_POLL_INTERVAL` | `30` | Polling interval (seconds) |

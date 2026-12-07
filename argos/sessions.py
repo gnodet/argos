@@ -622,7 +622,7 @@ def _notify_human(session_id: str, status: str, result_data: dict) -> None:
         # Try Hermes notification via API server
         try:
             import urllib.request
-            api_url = os.environ.get("FORGEBOT_API_URL", "http://127.0.0.1:7999")
+            api_url = os.environ.get("ARGOS_API_URL", "http://127.0.0.1:7999")
             payload = json.dumps({"text": message, "destination": "telegram"}).encode()
             req = urllib.request.Request(
                 f"{api_url}/api/notify",

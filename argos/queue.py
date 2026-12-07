@@ -293,7 +293,7 @@ def _dispatch_triage_fixes() -> None:
         triaged = state.get("triaged_issues", {})
         max_slots = state.get("settings", {}).get("max_in_progress", 7)
 
-        bot_user = os.environ.get("FORGEBOT_GH_USER", "gnodet")
+        bot_user = os.environ.get("ARGOS_GH_USER", "gnodet")
         open_prs = 0
         seen_repos: set[str] = set()
         for key in triaged:
