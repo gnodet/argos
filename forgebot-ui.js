@@ -2129,45 +2129,142 @@ async function _updateNavContent(animate = true) {
       const listEl = _listContentEl();
       if (listEl) {
         const repoSessions = sessions.filter(s => s.repo === repo || (s.context && s.context.repo === repo));
+        const backBar = !isMobile() ? `<div class="proj-detail-back-bar">
+          <button onclick="navigateTo('hub','${escHtml(repo)}')" class="proj-back-btn">← ${escHtml(repo.split('/').pop())}</button>
+          <span class="proj-detail-back-title">Sessions</span>
+        </div>` : '';
         if (!repoSessions.length) {
-          listEl.innerHTML = '<div class="chat-empty">No sessions for this repo.</div>';
+          listEl.innerHTML = backBar + '<div class="chat-empty">No sessions for this repo.</div>';
         } else {
-          listEl.innerHTML = repoSessions.map(s => _renderSessionCard(s, repo)).join('');
+          listEl.innerHTML = backBar + repoSessions.map(s => _renderSessionCard(s, repo)).join('');
         }
       }
       break;
     }
 
     case 'session': {
-      // Open session in the chat pane — sessions are complex, delegate
-      if (id) {
-        selectSession(id);
-        const tabEl = document.querySelector('[data-pane="chat"]');
-        if (tabEl) switchMainTab(tabEl, true);
-      }
+      // Render the session detail inside the slide rail (L3 mobile / proj-content desktop)
+      _hideDeskProjTabs();
+      const detEl = _detailContentEl();
+      if (detEl) detEl.innerHTML = '<div class="chat-empty">Loading session…</div>';
+      setMobileTitle('Session', true, repo);
+      await _renderSessionDetail(id, repo);
       break;
     }
 
     case 'jobs': {
       if (!isMobile()) _hideDeskProjTabs(); else renderProjectTabs();
       const listEl = _listContentEl();
+      if (listEl) listEl.innerHTML = '<div class="chat-empty">Loading jobs…</div>';
+      // Ensure jobs are loaded (they may not be if we came directly via hash)
+      if (!_jobsAll.length) await loadJobs();
       if (listEl) {
         const repoJobs = _jobsAll.filter(j => j.repo === repo || (j.context && j.context.repo === repo));
+        const backBar = !isMobile() ? `<div class="proj-detail-back-bar">
+          <button onclick="navigateTo('hub','${escHtml(repo)}')" class="proj-back-btn">← ${escHtml(repo.split('/').pop())}</button>
+          <span class="proj-detail-back-title">Jobs</span>
+        </div>` : '';
         if (!repoJobs.length) {
-          listEl.innerHTML = '<div class="chat-empty">No jobs for this repo.</div>';
+          listEl.innerHTML = backBar + '<div class="chat-empty">No jobs for this repo.</div>';
         } else {
-          listEl.innerHTML = `<table class="jobs-table"><thead><tr>
-            <th>#</th><th>Type</th><th>Status</th><th>Created</th>
-          </tr></thead><tbody>${repoJobs.map(j => `<tr>
-            <td>${j.id}</td><td>${escHtml(j.type||'')}</td>
-            <td><span class="status-dot ${j.status}"></span>${escHtml(j.status||'')}</td>
-            <td style="font-size:.72rem;color:var(--fg3)">${formatAge(j.created_at)}</td>
-          </tr>`).join('')}</tbody></table>`;
+          listEl.innerHTML = backBar + `<table class="jobs-table"><thead><tr>
+            <th>#</th><th>Type</th><th>Status</th><th>Created</th><th>Session</th>
+          </tr></thead><tbody>${repoJobs.map(j => {
+            const sessLink = j.session_id
+              ? `<a href="#${encodeURIComponent(repo)}/sessions/${j.session_id}" onclick="navigateTo('session','${escHtml(repo)}','${j.session_id}');return false" style="font-size:.72rem">${j.session_id.slice(0,8)}</a>`
+              : '—';
+            return `<tr>
+              <td>${j.id}</td><td>${escHtml(j.type||'')}</td>
+              <td><span class="status-dot ${j.status}"></span>${escHtml(j.status||'')}</td>
+              <td style="font-size:.72rem;color:var(--fg3)">${formatAge(j.created_at)}</td>
+              <td>${sessLink}</td>
+            </tr>`;
+          }).join('')}</tbody></table>`;
         }
       }
       break;
     }
   }
+}
+
+/**
+ * Render a session's transcript + meta inside the in-project slide rail (L3 on mobile,
+ * #proj-content on desktop). Does NOT switch to the chat pane.
+ */
+async function _renderSessionDetail(id, repo) {
+  const detEl = _detailContentEl();
+  if (!detEl) return;
+
+  let s;
+  try {
+    s = await api(`/sessions/${id}`);
+  } catch(e) {
+    if (detEl) detEl.innerHTML = `<div class="chat-empty" style="color:var(--red)">Error: ${escHtml(String(e))}</div>`;
+    return;
+  }
+
+  // Update title
+  const title = (s.original_prompt || s.prompt || '').slice(0, 60) || 'Session';
+  _nav.title = title;
+  setMobileTitle(title, true, repo);
+  if (!isMobile()) _renderDeskNav();
+
+  // Build HTML
+  const modelShort = (s.model || '?').replace('claude-','').replace('[1m]',' 1M');
+  const cost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
+  const elapsed = s.started_at ? formatDuration((s.finished_at || Date.now()/1000) - s.started_at) : '';
+  const isAuto = !!s.job_id;
+  const modeBadge = isAuto
+    ? '<span style="font-size:.65rem;padding:1px 5px;border-radius:3px;background:#33415533;color:var(--fg3)">auto</span>'
+    : '<span style="font-size:.65rem;padding:1px 5px;border-radius:3px;background:#05966933;color:var(--green)">interactive</span>';
+
+  const metaBar = `<div class="chat-session-bar" style="flex-wrap:wrap;gap:.35rem;padding:.5rem 1rem;border-bottom:1px solid var(--bg3);font-size:.75rem;display:flex;align-items:center">
+    <span class="status-dot ${s.status}"></span>
+    <span style="font-weight:600">${s.status}</span>
+    <span class="type-badge ${s.type||''}">${escHtml(s.type||'manual')}</span>
+    ${modeBadge}
+    ${s.pr ? `<a href="#${escHtml(repo)}/prs/${s.pr}" onclick="navigateTo('pr','${escHtml(repo)}',${s.pr});return false" style="color:var(--accent)">#${s.pr}</a>` : ''}
+    <span style="color:var(--fg3)">model:</span> <strong>${modelShort}</strong>
+    ${s.turns ? `<span style="color:var(--fg3)">turns:</span> <strong>${s.turns}</strong>` : ''}
+    ${cost ? `<span style="color:var(--fg3)">cost:</span> <strong style="color:var(--accent)">${cost}</strong>` : ''}
+    ${elapsed ? `<span style="color:var(--fg3)">${elapsed}</span>` : ''}
+    <a href="#chat/${s.id}" onclick="selectSession('${s.id}');_deskNavGlobal('chat');return false" style="margin-left:auto;font-size:.72rem;color:var(--accent)">Open in Chat ↗</a>
+  </div>`;
+
+  let headerHtml = '';
+  if (s.system_prompt) {
+    headerHtml += `<div class="tool-call" style="margin:.5rem 1rem">
+      <div class="tool-header" onclick="this.nextElementSibling.classList.toggle('open')" style="color:var(--fg3)">
+        <span class="icon">⚙</span> System prompt <span style="font-weight:400;color:var(--fg3)">(click to expand)</span>
+      </div>
+      <div class="tool-body"><pre style="white-space:pre-wrap">${escHtml(s.system_prompt)}</pre></div>
+    </div>`;
+  }
+  if (s.prompt) {
+    headerHtml += `<div class="msg user" style="padding:0 1rem"><div class="bubble gfm-content">${renderGFM(s.prompt, s.repo || repo)}</div>
+      <span class="msg-time">${s.started_at ? formatTime(s.started_at) : ''}</span></div>`;
+  }
+
+  let transcriptHtml = '';
+  if (!s.transcript?.length) {
+    transcriptHtml = '<div class="chat-empty">Session starting…</div>';
+  } else {
+    // Temporarily set currentSession for renderEvent (it reads currentSession.repo for GFM links)
+    const prevSession = currentSession;
+    currentSession = s;
+    transcriptHtml = s.transcript.map(t => {
+      try { return renderEvent(JSON.parse(t.data), t.ts); } catch(e) { return ''; }
+    }).filter(Boolean).join('');
+    currentSession = prevSession;
+  }
+
+  const backBar = !isMobile() ? `<div class="proj-detail-back-bar">
+    <button onclick="navigateTo('sessions','${escHtml(repo)}')" class="proj-back-btn">← Sessions</button>
+    <span class="proj-detail-back-title">${escHtml(title)}</span>
+  </div>` : '';
+
+  detEl.innerHTML = backBar + metaBar +
+    `<div class="session-detail-transcript">${headerHtml}${transcriptHtml}</div>`;
 }
 
 /** Minimal session card for the in-project sessions list. */
@@ -6660,10 +6757,12 @@ function renderIssueTable(issues) {
 
     const disableImpl = !!(jobInfo && jobInfo.status === 'running');
     const implBtn = `<button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}',${issue.number},'implement','${escHtml(issue.title.replace(/'/g, "\\'"))}',this)"
+      onclick="issueAction('${_issuesRepo}',${issue.number},'implement',this.dataset.title,this)"
+      data-title="${escHtml(issue.title)}"
       title="Implement" style="padding:1px 7px;font-size:.68rem">🔧</button>`;
     const discBtn = `<button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}',${issue.number},'discuss','${escHtml(issue.title.replace(/'/g, "\\'"))}',this)"
+      onclick="issueAction('${_issuesRepo}',${issue.number},'discuss',this.dataset.title,this)"
+      data-title="${escHtml(issue.title)}"
       title="Discuss" style="padding:1px 7px;font-size:.68rem">💬</button>`;
 
     const _issueHash = `#${_issuesRepo}/issues/${issue.number}`;
@@ -6747,10 +6846,12 @@ function renderIssueCard(issue) {
   </div>
   <div class="issue-actions">
     <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'implement', this.dataset.title, this)"
+      data-title="${escHtml(issue.title)}"
       title="Queue a fix-issue job to implement this issue on a new branch">🔧 Implement</button>
     <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+      onclick="issueAction('${_issuesRepo}', ${issue.number}, 'discuss', this.dataset.title, this)"
+      data-title="${escHtml(issue.title)}"
       title="Queue an agent to analyse this issue and post a GitHub comment">💬 Discuss</button>
     ${jobBadgeHtml}
   </div>
@@ -6833,10 +6934,12 @@ function renderIssueDetailContent(issue) {
     ${commentsHtml}
     <div class="issue-detail-actions">
       <button class="issue-btn issue-btn-implement" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'implement', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'implement', this.dataset.title, this)"
+        data-title="${escHtml(issue.title)}"
         title="Queue a fix-issue job">🔧 Implement</button>
       <button class="issue-btn issue-btn-discuss" ${disableImpl ? 'disabled' : ''}
-        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'discuss', '${escHtml(issue.title.replace(/'/g, "\\'"))}', this)"
+        onclick="issueAction('${escHtml(issue.url.split('/').slice(-4,-2).join('/'))}', ${issue.number}, 'discuss', this.dataset.title, this)"
+        data-title="${escHtml(issue.title)}"
         title="Queue an agent to analyse and comment">💬 Discuss</button>
     </div>
   `;
