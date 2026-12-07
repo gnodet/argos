@@ -1710,8 +1710,10 @@ async function _updateNavContent(animate = true) {
         if (listEl) listEl.innerHTML = '<div class="chat-empty">Loading issues…</div>';
         if (!_issuesPaneInited) {
           await initIssuesPane();
+          // initIssuesPane writes into #issues-content (standalone pane); re-render into proj-content
+          _renderIssuesInto(listEl);
         } else {
-          if (!_issuesData[repo]) { await loadIssues(); }
+          if (!_issuesData[repo]) { await loadIssues(); _renderIssuesInto(listEl); }
           else { _renderIssuesInto(listEl); }
         }
       } else {
