@@ -24,7 +24,7 @@ logging.basicConfig(
         *([] if not sys.stdout.isatty() else [logging.StreamHandler(sys.stdout)]),
     ],
 )
-log = logging.getLogger("forgebot")
+log = logging.getLogger("argos")
 
 # ---------------------------------------------------------------------------
 # Database

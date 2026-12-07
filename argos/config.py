@@ -79,7 +79,7 @@ def _build_session_env(session_type: str = "") -> dict:
     for k, v in _load_dotenv().items():
         if k not in env:
             env[k] = v
-    env["CLAUDE_CODE_ENTRYPOINT"] = "forgebot"
+    env["CLAUDE_CODE_ENTRYPOINT"] = "argos"
     env["CLAUDE_CONFIG_DIR"] = str(FORGEBOT_CONFIG_DIR)
     if session_type in _AUTOMATED_SESSION_TYPES:
         bot_tok = _bot_token()

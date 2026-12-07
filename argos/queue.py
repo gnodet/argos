@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _JIRA_PROJECT_REPO,
     BOT_USER, DEFAULT_MODEL, DEFAULT_MAX_TURNS,

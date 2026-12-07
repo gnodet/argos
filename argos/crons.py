@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import SCRIPTS_DIR
 from .db import _sse_publish, log
 from .utils import load_json, save_json, Result

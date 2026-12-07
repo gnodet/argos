@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import SCRIPTS_DIR, FORGEBOT_CONFIG_DIR, FORGEBOT_SKILLS_DIR, _MANAGED_WT_BASE
 from .db import _repo_to_project, log
 from .utils import load_json, save_json, db_conn
@@ -111,7 +111,7 @@ def _create_managed_worktree(
 
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
 
-    local_branch = f"forgebot/{slug}"
+    local_branch = f"argos/{slug}"
     if pr:
         fetch = subprocess.run(
             ["git", "fetch", "origin", f"pull/{pr}/head:{local_branch}"],
@@ -133,7 +133,7 @@ def _create_managed_worktree(
             ["git", "fetch", "origin", branch],
             cwd=main_worktree, capture_output=True, text=True, timeout=120,
         )
-        local_branch = f"forgebot/{slug}"
+        local_branch = f"argos/{slug}"
         if fetch.returncode == 0:
             subprocess.run(
                 ["git", "branch", "-f", local_branch, f"origin/{branch}"],
@@ -228,7 +228,7 @@ def _remove_managed_worktree(wt_id: int, path: str, main_wt: str) -> bool:
     with db_conn(commit=True) as conn:
         conn.execute("DELETE FROM managed_worktrees WHERE id=?", (wt_id,))
 
-    local_ref = f"forgebot/{Path(path).name}"
+    local_ref = f"argos/{Path(path).name}"
     subprocess.run(
         ["git", "branch", "-D", local_ref],
         cwd=main_wt, capture_output=True, timeout=30,
@@ -400,8 +400,8 @@ def write_skill_file(path: str, content: str) -> bool:
     return True
 
 
-def list_forgebot_skills() -> list[dict]:
-    """List ForgeBot-local skills from forgebot-skills/ directory."""
+def list_argos_skills() -> list[dict]:
+    """List Argos-local skills from argos-skills/ directory."""
     if not FORGEBOT_SKILLS_DIR.is_dir():
         return []
     result = []

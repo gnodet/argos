@@ -1,5 +1,5 @@
 """
-PredicateEngine — shared filtering primitives (Python mirror of PredicateEngine in forgebot-ui.js).
+PredicateEngine — shared filtering primitives (Python mirror of PredicateEngine in argos-ui.js).
 
 A predicate is a dict with the following shapes:
 

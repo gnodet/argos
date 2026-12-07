@@ -6,7 +6,7 @@ from typing import Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import BOT_USER, POLL_INTERVAL, _pause_lock
 from .db import log
 from .github import _gh_token

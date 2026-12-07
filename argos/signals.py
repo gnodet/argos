@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Optional
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import (
     _COALESCE_WINDOW_S, _pause_lock, _pending_lock,
     ALL_SIGNALS, BOT_USER, REGISTRY_FILE, SIGNAL_TO_JOB_TYPE,
@@ -139,7 +139,7 @@ def load_registry() -> None:
             _babysit_prs = data.get("babysit_prs", {})
             migrated = []
             for lkey, entry in list(_listeners.items()):
-                if entry.get("pr", 0) != 0 and entry.get("route") == "forgebot":
+                if entry.get("pr", 0) != 0 and entry.get("route") == "argos":
                     prkey = _pr_key(entry["repo"], entry["pr"])
                     if prkey not in _babysit_prs:
                         _babysit_prs[prkey] = {
@@ -174,7 +174,7 @@ def save_registry() -> None:
 def add_watch(entry: dict) -> Result:
     repo = entry.get("repo", "").strip()
     pr = entry.get("pr")
-    route = entry.get("route", "forgebot").strip()
+    route = entry.get("route", "argos").strip()
 
     if not repo or pr is None:
         return Result(False, "repo and pr are required")
@@ -520,7 +520,7 @@ def _resume_dispatch() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Startup reconciliation — catch missed events while forgebot was down
+# Startup reconciliation — catch missed events while argos was down
 # ---------------------------------------------------------------------------
 
 def _synthesize_signals(pr: dict) -> list[str]:

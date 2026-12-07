@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import (
     SCRIPTS_DIR, JIRA_STATE_FILE, _ENV_FILE,
     ALL_SIGNALS, SIGNAL_TO_JOB_TYPE, MAX_WORKERS, DEFAULT_MODEL, DEFAULT_MAX_TURNS,
@@ -384,7 +384,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/skills":
             _json_resp(self, 200, {
-                "forgebot": worktrees.list_forgebot_skills(),
+                "argos": worktrees.list_argos_skills(),
                 "projects": {
                     p["name"]: worktrees.list_project_skills(p["name"])
                     for p in github._projects
@@ -818,12 +818,12 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             added = new_repos - old_repos
             removed = old_repos - new_repos
             for repo in added:
-                existing = [w for w in signals.list_watches() if w["repo"] == repo and w["pr"] == 0 and w["route"] == "forgebot"]
+                existing = [w for w in signals.list_watches() if w["repo"] == repo and w["pr"] == 0 and w["route") == "argos"]
                 if not existing:
-                    signals.add_watch({"repo": repo, "pr": 0, "route": "forgebot", "signals": ["*"]})
+                    signals.add_watch({"repo": repo, "pr": 0, "route": "argos", "signals": ["*"]})
                     log.info("Auto-registered listener for new repo %s", repo)
             for repo in removed:
-                signals.remove_watch(repo, 0, "forgebot")
+                signals.remove_watch(repo, 0, "argos")
                 log.info("Auto-removed listener for dropped repo %s", repo)
             _json_resp(self, 200, {"ok": True, "projects": len(github._projects),
                                     "listeners_added": list(added),
@@ -836,7 +836,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 return
             repo = body.get("repo", "")
             pr = int(body.get("pr", 0))
-            route = body.get("route", "forgebot")
+            route = body.get("route", "argos")
             ok, msg = signals.remove_watch(repo, pr, route)
             _json_resp(self, 200 if ok else 404, {"ok": ok, "message": msg})
 
@@ -934,7 +934,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             _json_resp(self, 200 if ok else 400,
                        {"ok": ok, "message": "saved" if ok else "invalid path"})
 
-        elif path == "/api/skills/forgebot":
+        elif path == "/api/skills/argos":
             body = _read_body(self)
             if body is None:
                 _json_resp(self, 400, {"error": "invalid JSON"})
@@ -949,7 +949,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             path_out.write_text(content)
             _json_resp(self, 200, {"ok": True, "path": str(path_out)})
 
-        elif path == "/api/skills/forgebot/delete":
+        elif path == "/api/skills/argos/delete":
             body = _read_body(self)
             if body is None:
                 _json_resp(self, 400, {"error": "invalid JSON"})
@@ -1221,7 +1221,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 return
             ok, msg = signals.pause_watch(
                 body.get("repo", ""), int(body.get("pr", 0)),
-                body.get("route", "forgebot"))
+                body.get("route", "argos"))
             _json_resp(self, 200 if ok else 404, {"ok": ok, "message": msg})
 
         elif path == "/api/watch/resume":
@@ -1231,7 +1231,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 return
             ok, msg = signals.resume_watch(
                 body.get("repo", ""), int(body.get("pr", 0)),
-                body.get("route", "forgebot"))
+                body.get("route", "argos"))
             _json_resp(self, 200 if ok else 404, {"ok": ok, "message": msg})
 
         elif path == "/api/watch/project":
@@ -1248,7 +1248,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             sigs = body.get("signals", ["*"])
             results = []
             for repo in proj.get("repos", []):
-                ok, msg = signals.add_watch({"repo": repo, "pr": 0, "route": "forgebot", "signals": sigs})
+                ok, msg = signals.add_watch({"repo": repo, "pr": 0, "route": "argos", "signals": sigs})
                 results.append({"repo": repo, "ok": ok, "message": msg})
             _json_resp(self, 200, {"ok": True, "results": results})
 
@@ -1265,7 +1265,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
                 return
             results = []
             for repo in proj.get("repos", []):
-                ok, msg = signals.remove_watch(repo, 0, "forgebot")
+                ok, msg = signals.remove_watch(repo, 0, "argos")
                 results.append({"repo": repo, "ok": ok, "message": msg})
             _json_resp(self, 200, {"ok": True, "results": results})
 
@@ -1372,7 +1372,7 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             def _do_restart(server):
                 from .main import _graceful_shutdown
                 _graceful_shutdown(server)
-                log.info("Restarting forgebot: %s %s", sys.executable, sys.argv)
+                log.info("Restarting argos: %s %s", sys.executable, sys.argv)
                 os.execv(sys.executable, [sys.executable] + sys.argv)
             threading.Thread(target=_do_restart, args=(self.server,),
                              daemon=False, name="restart").start()

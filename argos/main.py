@@ -6,7 +6,7 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 
-import forgebot.config as cfg
+import argos.config as cfg
 from .config import BIND, PORT, PID_FILE, MAX_WORKERS
 from .db import init_db, _sse_publish, log
 from . import github
