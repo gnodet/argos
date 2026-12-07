@@ -1139,7 +1139,7 @@ function _renderJobsTable(jobs, totalJobs) {
       <td><span class="status-dot ${j.status}"></span> ${j.status}</td>
       <td style="${waitClass}">${formatDuration(waitTime)}</td>
       <td>${formatDuration(runTime)}</td>
-      <td>${j.session_id ? `<span class="hover-popup"><a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
+      <td>${j.session_id ? `<span class="hover-popup"><a href="#chat/${j.session_id}" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false">${j.session_id.slice(0,8)}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:280px;max-width:400px"><div><strong>${j.type}</strong> — ${j.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${j.session_id}</div>${j.started_at ? `<div>Started: ${formatAge(j.started_at)}</div>` : ''}${j.finished_at ? `<div>Duration: ${formatDuration(j.finished_at - j.started_at)}</div>` : ''}${j.last_message ? `<div style="margin-top:.4rem;padding-top:.4rem;border-top:1px solid var(--bg3);font-size:.75rem;color:var(--fg2);max-height:150px;overflow:auto;white-space:pre-wrap">${escHtml(j.last_message.slice(0,300))}${j.last_message.length>300?'…':''}</div>` : ''}</span></span>` : '—'}</td>
       <td title="${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''}">${formatAge(j.created_at)}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="11" class="empty-state">No jobs</td></tr>';
@@ -2079,10 +2079,10 @@ function renderPendingJobs(pjobs) {
   return pjobs.map(j =>
     `<div class="pr-session" style="border-left:2px solid var(--accent);padding-left:.5rem;margin:.3rem 0">
       <span class="type-badge ${j.type}">${j.type}</span>
-      <a href="javascript:void(0)" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
+      <a href="#jobs" onclick="switchMainTab(document.querySelector('[data-pane=jobs]'));return false" style="color:var(--fg2);font-size:.72rem">#${j.id}</a>
       <span style="color:var(--fg3)">${j.signal||''}</span>
       <span class="status-dot ${j.status}"></span> ${j.status}
-      ${j.session_id ? `<a href="javascript:void(0)" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
+      ${j.session_id ? `<a href="#chat/${j.session_id}" onclick="selectSession('${j.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="font-size:.72rem">session ${j.session_id.slice(0,8)}</a>` : ''}
       <button onclick="cancelJob(${j.id})" style="margin-left:auto;padding:1px 8px;font-size:.7rem;border:1px solid var(--red);color:var(--red);background:transparent;border-radius:3px;cursor:pointer">Cancel</button>
     </div>`
   ).join('');
@@ -2745,7 +2745,7 @@ function renderPRTable(prs) {
     if (pr.active_session) {
       const s = pr.active_session;
       const sCost = s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)}` : '';
-      sessionBadge = `<span class="hover-popup"><a href="javascript:void(0)" onclick="event.stopPropagation();selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'),true);return false" style="font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px;background:${s.status==='running'?'var(--yellow)33':'var(--bg3)'};color:${s.status==='running'?'var(--yellow)':'var(--fg3)'}">${s.type}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:180px"><div><strong>${s.type}</strong> — ${s.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id.slice(0,12)}</div>${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}</span></span>`;
+      sessionBadge = `<span class="hover-popup"><a href="#chat/${s.id}" onclick="event.stopPropagation();selectSession('${s.id}');switchMainTab(document.querySelector('[data-pane=chat]'),true);return false" style="font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:9px;background:${s.status==='running'?'var(--yellow)33':'var(--bg3)'};color:${s.status==='running'?'var(--yellow)':'var(--fg3)'}">${s.type}</a><span class="popup-card" style="text-align:left;white-space:normal;min-width:180px"><div><strong>${s.type}</strong> — ${s.status}</div><div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id.slice(0,12)}</div>${sCost ? `<div>Cost: <strong style="color:var(--accent)">${sCost}</strong></div>` : ''}${s.started_at ? `<div>Started: ${formatAge(s.started_at)}</div>` : ''}</span></span>`;
     }
 
     pr._babysitting = activeBabysits.has(`${pr.repo}#${pr.number}`);
@@ -2807,7 +2807,7 @@ function renderPRCard(pr) {
       <span class="type-badge ${s.type}">${s.type}</span>
       session ${s.id.slice(0,8)}
       <span class="hover-popup">
-        <a href="javascript:void(0)" onclick="selectSession('${s.id}');return false">View</a>
+        <a href="#chat/${s.id}" onclick="selectSession('${s.id}');return false">View</a>
         <span class="popup-card" style="text-align:left;white-space:normal;min-width:200px">
           <div><strong>${s.type}</strong> — ${s.status}</div>
           <div style="color:var(--fg3);margin-top:.2rem">ID: ${s.id}</div>
@@ -4947,7 +4947,7 @@ async function loadTriageState() {
       if (needsInput) label = '⏳ input';
       const cost = e.job_cost ? ` $${e.job_cost.toFixed(2)}` : '';
       const color = needsInput ? 'var(--purple)' : c;
-      if (e.session_id) return `<a href="javascript:void(0)" onclick="selectSession('${e.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="color:${color};font-weight:600;font-size:.72rem">${label}</a><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
+      if (e.session_id) return `<a href="#chat/${e.session_id}" onclick="selectSession('${e.session_id}');switchMainTab(document.querySelector('[data-pane=chat]'));return false" style="color:${color};font-weight:600;font-size:.72rem">${label}</a><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
       return `<span style="color:${color};font-weight:600;font-size:.72rem">${label}</span><span style="color:var(--fg3);font-size:.65rem">${cost}</span>`;
     })();
     const actions = e.verdict === 'ACTIONABLE'
