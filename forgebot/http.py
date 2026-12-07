@@ -1335,6 +1335,27 @@ class ForgebotHandler(BaseHTTPRequestHandler):
             threading.Thread(target=_graceful_shutdown, args=(self.server,),
                              daemon=True, name="shutdown").start()
 
+        elif path == "/api/restart":
+            import os
+            import sys
+            active = len(sessions._active_sessions)
+            from .crons import _running_crons, _running_crons_lock
+            with _running_crons_lock:
+                n_crons = len(_running_crons)
+            _json_resp(self, 200, {
+                "ok": True,
+                "message": f"Restarting (waiting for {active} session(s), {n_crons} cron(s))",
+                "active_sessions": active,
+                "running_crons": n_crons,
+            })
+            def _do_restart(server):
+                from .main import _graceful_shutdown
+                _graceful_shutdown(server)
+                log.info("Restarting forgebot: %s %s", sys.executable, sys.argv)
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+            threading.Thread(target=_do_restart, args=(self.server,),
+                             daemon=False, name="restart").start()
+
         elif path == "/api/models":
             body = _read_body(self)
             if body is None or not isinstance(body, list):
