@@ -1347,8 +1347,9 @@ function mobileNavTo(pane) {
     }
     return;
   }
-  const tabEl = document.querySelector(`[data-pane="${pane}"]`);
-  if (tabEl) switchMainTab(tabEl);
+  // All other panes (settings, crons, gateway, jobs, costs, triage, worktrees, chat):
+  // route via _deskNavGlobal so hash + mobile chrome are always in sync.
+  _deskNavGlobal(pane);
 }
 
 function mobileGoBack() {
@@ -1812,6 +1813,7 @@ function _deskNavGlobal(pane) {
   if (pane === 'chat')     { /* already loaded */ }
   if (isMobile()) window.scrollTo(0, 0);
   _renderDeskNav();
+  _syncMobileState();
   _updateNavHash();
 }
 
