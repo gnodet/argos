@@ -1601,6 +1601,233 @@ function _dismissTooltips() {
 }
 
 // ══════════════════════════════════════════════════════════════
+// ── Desktop contextual nav (_renderDeskNav) ───────────────────
+// ══════════════════════════════════════════════════════════════
+
+// Starred projects stored in localStorage
+let _deskStarred = new Set(JSON.parse(localStorage.getItem('deskStarred') || '[]'));
+function _saveDeskStarred() { localStorage.setItem('deskStarred', JSON.stringify([..._deskStarred])); }
+function _toggleDeskStar(repo, e) {
+  e.stopPropagation();
+  if (_deskStarred.has(repo)) _deskStarred.delete(repo);
+  else _deskStarred.add(repo);
+  _saveDeskStarred();
+  _renderDeskNav();
+}
+
+// Global pane definitions for the ⋯ menu
+const _GLOBAL_PANES = [
+  { pane: 'projects', icon: '📋', label: 'Projects' },
+  { pane: 'chat',     icon: '💬', label: 'Chat' },
+  { pane: 'jobs',     icon: '⚙',  label: 'Jobs' },
+  { pane: 'gateway',  icon: '🔗', label: 'Gateway' },
+  { pane: 'crons',    icon: '⏱', label: 'Crons' },
+  { pane: 'triage',   icon: '📬', label: 'Triage' },
+  { pane: 'costs',    icon: '💰', label: 'Costs' },
+  { pane: 'worktrees',icon: '🌿', label: 'Worktrees' },
+  { pane: 'settings', icon: '⚙',  label: 'Settings' },
+];
+
+// Section sub-tabs for the project context
+const _PROJ_SECTIONS = [
+  { section: 'prs',      label: 'PRs' },
+  { section: 'issues',   label: 'Issues' },
+  { section: 'sessions', label: 'Chat' },
+  { section: 'jobs',     label: 'Jobs' },
+];
+
+function _renderDeskNav() {
+  const el = document.getElementById('desk-nav');
+  if (!el) return;
+
+  const { section, repo, id } = _nav;
+  const activePaneName = document.querySelector('.pane.active')?.id?.replace('pane-', '') || 'projects';
+  const inProject = !!repo; // any section with a repo
+  const inDetail = section === 'pr' || section === 'issue' || section === 'session';
+  const inList   = section === 'prs' || section === 'issues' || section === 'sessions' || section === 'jobs' || section === 'hub';
+  const inGlobal = !inProject || !['hub','prs','pr','issues','issue','sessions','session','jobs'].includes(section);
+
+  // Collect all repos from projectsData
+  const allRepos = [];
+  for (const p of (projectsData || [])) {
+    for (const r of (p.repos || [])) {
+      const prs = p.prs ? p.prs.filter(pr => pr.repo === r) : [];
+      allRepos.push({ repo: r, short: r.split('/').pop(), count: prs.length });
+    }
+  }
+
+  // Split into starred (shown directly) and unstarred (overflow)
+  const starred = allRepos.filter(r => _deskStarred.has(r.repo));
+  const unstarred = allRepos.filter(r => !_deskStarred.has(r.repo));
+
+  // ── Build HTML pieces ──
+
+  // Back button
+  let backHtml = '';
+  if (inDetail) {
+    // Detail → back to list
+    const listSection = section === 'pr' ? 'prs' : section === 'issue' ? 'issues' : 'sessions';
+    backHtml = `<div class="desk-nav-back" onclick="navigateTo('${listSection}','${escHtml(repo)}')" title="Back">
+      <span class="dnb-arrow">‹</span> <span>${section === 'pr' ? 'PRs' : section === 'issue' ? 'Issues' : 'Chat'}</span>
+    </div><span class="desk-nav-sep">›</span>`;
+  } else if (inList && repo) {
+    // List → back to projects
+    backHtml = `<div class="desk-nav-back" onclick="deskNavToProjects()" title="Projects">
+      <span class="dnb-arrow">‹</span> <span>Projects</span>
+    </div><span class="desk-nav-sep">›</span>`;
+  }
+
+  // Project chips (shown at list and detail level)
+  let projHtml = '';
+  if (inProject) {
+    const shortActive = repo.split('/').pop();
+
+    // Starred projects chips
+    const starredChips = starred.map(r => {
+      const isActive = r.repo === repo;
+      const badge = r.count > 0 ? `<span class="dnp-badge">${r.count}</span>` : '';
+      return `<div class="desk-nav-proj${isActive ? ' active' : ''}" onclick="deskNavSelectProject('${escHtml(r.repo)}')">
+        ${escHtml(r.short)}${badge}
+        <span class="dnp-star starred" onclick="_toggleDeskStar('${escHtml(r.repo)}',event)" title="Unstar">★</span>
+      </div>`;
+    }).join('');
+
+    // If active repo is not starred, show it anyway
+    const activeIsStarred = _deskStarred.has(repo);
+    let activeChip = '';
+    if (!activeIsStarred) {
+      const activeInfo = allRepos.find(r => r.repo === repo);
+      const badge = activeInfo && activeInfo.count > 0 ? `<span class="dnp-badge">${activeInfo.count}</span>` : '';
+      activeChip = `<div class="desk-nav-proj active" onclick="deskNavSelectProject('${escHtml(repo)}')">
+        ${escHtml(shortActive)}${badge}
+        <span class="dnp-star" onclick="_toggleDeskStar('${escHtml(repo)}',event)" title="Star">★</span>
+      </div>`;
+    }
+
+    // Overflow: unstarred repos excluding the active one (already shown)
+    const overflow = unstarred.filter(r => r.repo !== repo);
+    let overflowHtml = '';
+    if (overflow.length) {
+      const items = overflow.map(r => {
+        const isActive = r.repo === repo;
+        const badge = r.count > 0 ? `<span class="dnp-badge" style="background:var(--bg3);color:var(--fg2)">${r.count}</span>` : '';
+        return `<div class="desk-nav-overflow-dd-item${isActive?' active':''}" onclick="deskNavSelectProject('${escHtml(r.repo)}');_closeDeskNavDropdowns()">
+          <span>${escHtml(r.short)}${badge}</span>
+          <span class="dnp-star${_deskStarred.has(r.repo)?' starred':''}" onclick="_toggleDeskStar('${escHtml(r.repo)}',event)" title="${_deskStarred.has(r.repo)?'Unstar':'Star'}">★</span>
+        </div>`;
+      }).join('');
+      overflowHtml = `<div class="desk-nav-overflow" onclick="_toggleDeskOverflow(event)">
+        +${overflow.length} <span style="font-size:.65rem">▾</span>
+        <div class="desk-nav-overflow-dd" id="desk-nav-overflow-dd">${items}</div>
+      </div>`;
+    }
+
+    projHtml = `<div class="desk-nav-projects">${starredChips}${activeChip}${overflowHtml}</div>`;
+  }
+
+  // Section sub-tabs (PRs / Issues / Chat / Jobs) — shown when a project is selected
+  let sectionsHtml = '';
+  if (inProject && !inGlobal) {
+    const tabs = _PROJ_SECTIONS.map(s => {
+      const isActive = s.section === section || (s.section === 'prs' && section === 'pr') || (s.section === 'issues' && section === 'issue') || (s.section === 'sessions' && section === 'session');
+      return `<div class="desk-nav-section${isActive?' active':''}" onclick="navigateTo('${s.section}','${escHtml(repo)}')">${s.label}</div>`;
+    }).join('');
+    sectionsHtml = `<span class="desk-nav-sep" style="margin:0 .2rem">│</span><div class="desk-nav-sections">${tabs}</div>`;
+  }
+
+  // Detail title
+  let detailHtml = '';
+  if (inDetail && _nav.title) {
+    detailHtml = `<span style="font-size:.82rem;font-weight:600;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;padding-left:.35rem" title="${escHtml(_nav.title)}">${escHtml(_nav.title)}</span>`;
+  }
+
+  // Global tabs (shown when NOT in a project section)
+  let globalTabsHtml = '';
+  if (inGlobal) {
+    globalTabsHtml = _GLOBAL_PANES.map(p => {
+      const isActive = activePaneName === p.pane;
+      return `<div class="desk-nav-section${isActive?' active':''}" onclick="_deskNavGlobal('${p.pane}')">${p.label}</div>`;
+    }).join('');
+    sectionsHtml = `<div class="desk-nav-sections" style="margin-left:.5rem">${globalTabsHtml}</div>`;
+  }
+
+  // ⋯ menu (always visible at far right)
+  const menuItems = _GLOBAL_PANES.map(p => {
+    const isActive = activePaneName === p.pane;
+    return `<div class="desk-nav-menu-item${isActive?' active':''}" onclick="_deskNavGlobal('${p.pane}');_closeDeskNavDropdowns()">${p.icon} ${p.label}</div>`;
+  }).join('');
+  const menuHtml = `<div class="desk-nav-menu-btn" onclick="_toggleDeskMenu(event)" id="desk-nav-menu-btn" title="All views">
+    ⋯
+    <div class="desk-nav-menu-dd" id="desk-nav-menu-dd">
+      <div class="desk-nav-menu-label">Views</div>
+      ${menuItems}
+    </div>
+  </div>`;
+
+  el.innerHTML = backHtml + projHtml + sectionsHtml + detailHtml + menuHtml;
+}
+
+function deskNavToProjects() {
+  // Navigate back to the project list (All view)
+  _nav = { section: 'prs', repo: '', id: null };
+  _ensureProjectsPane(true);
+  renderProjectTabs();
+  renderProjectPRs();
+  _renderDeskNav();
+  _updateNavHash();
+}
+
+function deskNavSelectProject(repo) {
+  _closeDeskNavDropdowns();
+  const { section } = _nav;
+  // If already in a section for a different repo, navigate to same section in new repo
+  const targetSection = ['prs','issues','sessions','jobs'].includes(section) ? section : 'prs';
+  navigateTo(targetSection, repo);
+}
+
+function _deskNavGlobal(pane) {
+  _closeDeskNavDropdowns();
+  _nav = { section: pane, repo: '', id: null };
+  const tabEl = document.querySelector(`.main-tab[data-pane="${pane}"]`) ||
+                { dataset: { pane }, classList: { add(){}, remove(){} } };
+  // Manually activate pane since we may not have a real tab element anymore
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  const paneEl = document.getElementById('pane-' + pane);
+  if (paneEl) paneEl.classList.add('active');
+  if (pane === 'projects') { loadProjects(); }
+  if (pane === 'costs')    { loadCosts(); }
+  if (pane === 'jobs')     { loadJobs(); }
+  if (pane === 'gateway')  { loadGateway(); }
+  if (pane === 'crons')    { loadCrons(); }
+  if (pane === 'triage')   { loadTriageState(); }
+  if (pane === 'worktrees'){ loadWorktrees(); }
+  if (pane === 'settings') { loadSettings(); }
+  if (pane === 'chat')     { /* already loaded */ }
+  if (isMobile()) window.scrollTo(0, 0);
+  _renderDeskNav();
+  _updateNavHash();
+}
+
+function _toggleDeskMenu(e) {
+  e.stopPropagation();
+  const dd = document.getElementById('desk-nav-menu-dd');
+  if (dd) dd.classList.toggle('open');
+}
+
+function _toggleDeskOverflow(e) {
+  e.stopPropagation();
+  const dd = document.getElementById('desk-nav-overflow-dd');
+  if (dd) dd.classList.toggle('open');
+}
+
+function _closeDeskNavDropdowns() {
+  document.getElementById('desk-nav-menu-dd')?.classList.remove('open');
+  document.getElementById('desk-nav-overflow-dd')?.classList.remove('open');
+}
+
+document.addEventListener('click', _closeDeskNavDropdowns);
+
+// ══════════════════════════════════════════════════════════════
 // ── Unified navigation — navigateTo / navigateBack ────────────
 // ══════════════════════════════════════════════════════════════
 
@@ -1659,6 +1886,9 @@ async function _updateNavContent(animate = true) {
   // Ensure the projects pane is active for all project sections
   _ensureProjectsPane(true);
 
+  // Update desktop contextual nav
+  if (!isMobile()) _renderDeskNav();
+
   if (isMobile()) {
     const level = _NAV_LEVEL[section] ?? 2;
     _slideTo(level, animate);
@@ -1689,7 +1919,7 @@ async function _updateNavContent(animate = true) {
         return;
       }
       if (detEl) detEl.innerHTML = renderPRView(pr);
-      if (pr.title) { _nav.title = pr.title; setMobileTitle(pr.title, true, repo); }
+      if (pr.title) { _nav.title = pr.title; setMobileTitle(pr.title, true, repo); if (!isMobile()) _renderDeskNav(); }
       if (!isMobile() && pr.title) {
         // Desktop: inject a back button at the top of proj-content
         const backBar = `<div class="proj-detail-back-bar">
@@ -1730,7 +1960,7 @@ async function _updateNavContent(animate = true) {
       try {
         const data = await api(`/issues/detail?repo=${encodeURIComponent(repo)}&number=${id}`);
         const html = `<div class="issue-detail-body">${renderIssueDetailContent(data)}</div>`;
-        if (data.title) { _nav.title = data.title; setMobileTitle(data.title, true, repo); }
+        if (data.title) { _nav.title = data.title; setMobileTitle(data.title, true, repo); if (!isMobile()) _renderDeskNav(); }
         if (!isMobile()) {
           const backBar = `<div class="proj-detail-back-bar">
             <button onclick="navigateTo('issues','${escHtml(repo)}')" class="proj-back-btn">← Issues</button>
@@ -1935,6 +2165,8 @@ function switchMainTab(el, skipHash) {
   if (paneEl) paneEl.scrollTop = 0;
   // On mobile, also reset body scroll (non-slide panes scroll via body)
   if (isMobile()) window.scrollTo(0, 0);
+  // Update desktop contextual nav
+  if (!isMobile()) _renderDeskNav();
   // Sync mobile UI (topbar title, bottom-tabs, project-list mode)
   _syncMobileState();
   if (!skipHash) updateHash();
@@ -1945,7 +2177,9 @@ let _lastHash = '';
 // updateHash: legacy shim — now derives hash from _nav via _updateNavHash.
 // Kept for call sites in non-project panes (chat, jobs, etc.) that still set hash directly.
 function updateHash() {
-  const tab = document.querySelector('.main-tab.active')?.dataset?.pane || 'projects';
+  // Detect active pane from the DOM (pane.active) since .main-tab may not exist anymore
+  const activePaneEl = document.querySelector('.pane.active');
+  const tab = activePaneEl?.id?.replace('pane-', '') || _nav.section || 'projects';
 
   // Project pane: delegate to _updateNavHash which reads _nav
   if (tab === 'projects') {
@@ -2029,8 +2263,7 @@ function restoreFromHash() {
 
   // Top-level panes: #chat[/SESSION_ID], #issues, #jobs, #gateway, …
   if (parts[0] === 'chat') {
-    const tabEl = document.querySelector('[data-pane="chat"]');
-    if (tabEl) switchMainTab(tabEl, true);
+    _deskNavGlobal('chat');
     if (parts[1]) selectSession(parts[1]);
     return;
   }
@@ -2038,27 +2271,29 @@ function restoreFromHash() {
   if (parts[0] === 'issues') {
     const repo = activeProject && activeProject !== '__all__' ? activeProject : (_issuesRepo || '');
     if (repo) { navigateTo('issues', repo, null, false); return; }
-    // No active project yet — fall through to load projects pane
-    const tabEl = document.querySelector('[data-pane="projects"]');
-    if (tabEl) switchMainTab(tabEl, true);
+    _ensureProjectsPane(true);
     return;
   }
-  const tabEl = document.querySelector(`[data-pane="${parts[0]}"]`);
-  if (tabEl) switchMainTab(tabEl, true);
+  // Other known global panes
+  const knownPanes = ['jobs','gateway','crons','triage','costs','worktrees','settings','projects'];
+  if (knownPanes.includes(parts[0])) {
+    _deskNavGlobal(parts[0]);
+    return;
+  }
 }
 
 function _navigateToProjectList() {
-  const tabEl = document.querySelector('[data-pane="projects"]');
-  if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
-    switchMainTab(tabEl, true);
-  }
+  _ensureProjectsPane(true);
   _selectProjectMobile('__all__');
 }
 
 function _ensureProjectsPane(skipHash) {
-  const tabEl = document.querySelector('[data-pane="projects"]');
-  if (tabEl && document.querySelector('.main-tab.active')?.dataset?.pane !== 'projects') {
-    switchMainTab(tabEl, skipHash);
+  // Activate the projects pane directly (no .main-tab needed anymore)
+  const activePaneEl = document.querySelector('.pane.active');
+  if (activePaneEl?.id !== 'pane-projects') {
+    document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+    document.getElementById('pane-projects')?.classList.add('active');
+    if (!skipHash) updateHash();
   }
 }
 
@@ -2559,6 +2794,8 @@ async function loadProjects() {
     } else if (_nav.section === 'prs' || !_nav.section) {
       renderProjectPRs();
     }
+    // Refresh desktop nav chips with updated PR counts
+    if (!isMobile()) _renderDeskNav();
   } catch(e) { showToast('Failed to load projects', 'red'); }
 }
 
@@ -5325,6 +5562,8 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 loadWatches().then(() => loadProjects()).then(() => {
   restoreFromHash();
+  // Initial desktop nav render (after projects loaded)
+  if (!isMobile()) _renderDeskNav();
   // Initial mobile sync after data loaded
   if (isMobile()) _syncMobileState();
 });

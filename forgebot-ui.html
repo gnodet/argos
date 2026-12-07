@@ -57,22 +57,13 @@
 <div class="mobile-filter-bar" id="mobile-filter-bar"></div>
 </div><!-- /mobile-topchrome -->
 
-<!-- Header + Tabs (desktop) -->
+<!-- Header + contextual nav (desktop) -->
 <div class="app-header">
   <span style="font-size:1.3rem">⚒</span>
   <h1>ForgeBot</h1>
-  <div class="main-tabs" style="border:none;padding:0;margin-left:1.5rem">
-    <div class="main-tab active" data-pane="projects" onclick="switchMainTab(this)">Projects</div>
-    <div class="main-tab" data-pane="chat" onclick="switchMainTab(this)">Chat</div>
-    <div class="main-tab" data-pane="jobs" onclick="switchMainTab(this)">Jobs</div>
-    <div class="main-tab" data-pane="gateway" onclick="switchMainTab(this)">Gateway</div>
-    <div class="main-tab" data-pane="crons" onclick="switchMainTab(this)">Crons</div>
-    <div class="main-tab" data-pane="triage" onclick="switchMainTab(this)">Triage</div>
-    <div class="main-tab" data-pane="costs" onclick="switchMainTab(this)">Costs</div>
-    <div class="main-tab" data-pane="worktrees" onclick="switchMainTab(this)">Worktrees</div>
-    <div class="main-tab" data-pane="settings" onclick="switchMainTab(this)">Settings</div>
-  </div>
-  <span style="margin-left:auto;font-size:.7rem;color:var(--fg3)" id="worker-status"></span>
+  <!-- Contextual desktop nav — rendered dynamically by _renderDeskNav() -->
+  <div class="desk-nav" id="desk-nav"></div>
+  <span style="font-size:.7rem;color:var(--fg3)" id="worker-status"></span>
 </div>
 
 <!-- Main -->
